@@ -19,7 +19,7 @@ type DrillLabels = {
 type ReadingStatsPeriodNavigatorProps = {
   activePeriod: ReadingStatsPeriod;
   anchorAriaLabel: string;
-  anchorDescription: string;
+  anchorDescription?: string;
   canStepForward: boolean;
   drillAriaLabel: string;
   drillLabels: DrillLabels;
@@ -58,9 +58,15 @@ export function ReadingStatsPeriodNavigator({
     <>
       <section className="stats-period-anchor" aria-label={anchorAriaLabel}>
         <div>
-          <p className="section-kicker">时间锚点</p>
-          <h4>{formatReadingStatsPeriodAnchor(activePeriod)}</h4>
-          <p>{anchorDescription}</p>
+          {anchorDescription ? (
+            <>
+              <p className="section-kicker">时间锚点</p>
+              <h4>{formatReadingStatsPeriodAnchor(activePeriod)}</h4>
+              <p>{anchorDescription}</p>
+            </>
+          ) : (
+            <h3>{formatReadingStatsPeriodAnchor(activePeriod)}</h3>
+          )}
         </div>
         <div className="stats-period-anchor-actions">
           <button type="button" className="secondary-action" onClick={onOpenJumpPicker}>

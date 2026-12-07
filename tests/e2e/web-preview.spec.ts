@@ -90,7 +90,7 @@ test.describe("Web Preview 只读 smoke", () => {
       expect(response.ok()).toBe(true);
       expect(response.status()).toBe(200);
 
-      await expect(page.getByLabel("应用窗口控制").getByText("个人阅读管理")).toBeVisible();
+      await expect(page.getByLabel("应用窗口控制").getByText("WxReadMaster", { exact: true })).toBeVisible();
       await expect(page.getByText("先连接微信读书")).toHaveCount(0);
       await expect(page.getByText("已连接本地阅读工作台")).toBeVisible();
 

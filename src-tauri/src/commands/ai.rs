@@ -177,12 +177,10 @@ pub fn get_ai_cached_output(
 }
 
 #[tauri::command]
-pub fn get_reading_assistant_preferences(
+pub async fn get_reading_assistant_preferences(
     app: AppHandle,
 ) -> Result<ReadingAssistantPreferences, AiCommandError> {
-    AiService::new(app)
-        .get_reading_assistant_preferences()
-        .map_err(Into::into)
+    run_blocking(move || AiService::new(app).get_reading_assistant_preferences()).await
 }
 
 #[tauri::command]

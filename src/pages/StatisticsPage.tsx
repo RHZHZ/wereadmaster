@@ -1,10 +1,5 @@
-import { useEffect, useState } from "react";
-import {
-  AlertCircle,
-  CalendarDays,
-  Loader2,
-  RefreshCw
-} from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { AlertCircle, CalendarDays, Loader2 } from "lucide-react";
 import { useToast } from "../components/ToastProvider";
 import { CredentialSetupCard } from "../components/CredentialSetupCard";
 import { ReadingStatsPeriodJumpPicker } from "../components/ReadingStatsPeriodJumpPicker";
@@ -40,7 +35,7 @@ import {
 import type { ReportImageExportResult } from "../features/reading-stats/report-image-export";
 import { hasReadingStatsData } from "../features/reading-stats/reading-stats-view-helpers";
 import { StatsFootnote } from "../features/reading-stats/components/StatsFootnote";
-import { StatsHeroSection } from "../features/reading-stats/components/StatsHeroSection";
+import { StatsPageHeader } from "../features/reading-stats/components/StatsPageHeader";
 import { StatsLocalInsights } from "../features/reading-stats/components/StatsLocalInsights";
 import { StatsPreferenceSection } from "../features/reading-stats/components/StatsPreferenceSection";
 import { StatsSummarySection } from "../features/reading-stats/components/StatsSummarySection";
@@ -75,6 +70,7 @@ import {
 } from "./reading-stats-period";
 
 type StatisticsPageProps = {
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   cache: ReadingStatsCache;
   onCacheChange: (mode: ReadingStatsMode, response: ReadingStatsResponse) => void;
@@ -93,6 +89,7 @@ const periodOptions: Array<{ mode: ReadingStatsMode; label: string; description:
 type ReportImageActionResult = ReportImageExportResult | ImageArtifactDeliveryResult;
 
 export function StatisticsPage({
+  mobileNavigation,
   credentialStatus,
   cache,
   onCacheChange,
@@ -329,37 +326,36 @@ export function StatisticsPage({
   ]);
 
   return (
-    <section className="statistics-page" aria-label="阅读统计">
-      <StatsHeroSection
-        activePeriod={activePeriod}
+    <section className="statistics-page" aria-labelledby="reading-stats-title">
+      <StatsPageHeader
+        mobileNavigation={mobileNavigation}
         hasStatsData={hasStatsData}
-        isOverallMode={isOverallMode}
+        showSync={hasCredential && (hasStatsData || isLoadingCache)}
         isReportEnabled={Boolean(stats)}
         isSyncing={isSyncing}
         reportActionLabel={isOverallMode ? "生成全部历史报告" : "生成报告图片"}
         reportDisabledReason={activeReportDisabledReason}
-        stats={stats}
-        syncDisabled={!hasCredential || isSyncing}
         onOpenReport={handleOpenPeriodReport}
         onOpenReview={onOpenReview}
         onSync={() => void handleSync()}
       />
 
-      <ReadingStatsPeriodNavigator
-        activePeriod={activePeriod}
-        anchorAriaLabel="统计时间锚点"
-        anchorDescription={describeStatsAnchor(activePeriod.mode)}
-        canStepForward={canStepForward}
-        drillAriaLabel="统计下钻入口"
-        drillLabels={{ overall: "历史年份", nested: "本年各月" }}
-        drillPeriods={drillPeriods}
-        periodOptions={periodOptions}
-        tabsAriaLabel="统计周期"
-        onDrillPeriod={handleDrillPeriod}
-        onModeChange={handleModeChange}
-        onOpenJumpPicker={() => setIsJumpPickerOpen(true)}
-        onShiftPeriod={handleShiftPeriod}
-      />
+      <div className="stats-period-toolbar">
+        <ReadingStatsPeriodNavigator
+          activePeriod={activePeriod}
+          anchorAriaLabel="统计时间锚点"
+          canStepForward={canStepForward}
+          drillAriaLabel="统计下钻入口"
+          drillLabels={{ overall: "历史年份", nested: "本年各月" }}
+          drillPeriods={drillPeriods}
+          periodOptions={periodOptions}
+          tabsAriaLabel="统计周期"
+          onDrillPeriod={handleDrillPeriod}
+          onModeChange={handleModeChange}
+          onOpenJumpPicker={() => setIsJumpPickerOpen(true)}
+          onShiftPeriod={handleShiftPeriod}
+        />
+      </div>
       <ReadingStatsPeriodJumpPicker
         activePeriod={activePeriod}
         cache={cache}
@@ -414,13 +410,6 @@ export function StatisticsPage({
         </div>
       ) : null}
 
-      {response?.syncState?.lastSuccessAt ? (
-        <div className="status-message status-message--neutral">
-          <CalendarDays aria-hidden="true" size={18} />
-          <span>最近成功同步：{formatSyncDate(response.syncState.lastSuccessAt)}</span>
-        </div>
-      ) : null}
-
       {isLoadingCache ? (
         <section className="book-detail-loading" aria-label="正在读取统计缓存">
           <Loader2 aria-hidden="true" size={26} className="spin" />
@@ -433,25 +422,35 @@ export function StatisticsPage({
 
       {!isLoadingCache ? (
         <>
-          <StatsSummarySection
-            isOverallMode={isOverallMode}
-            sparklineSeries={summarySparklineSeries}
-            stats={stats}
-          />
+          {hasStatsData ? (
+            <section className="stats-overview" aria-labelledby="stats-overview-title">
+              <div className="stats-overview-heading">
+                <h3 id="stats-overview-title">{isOverallMode ? "长期阅读成果" : "指标概览"}</h3>
+                {response?.syncState?.lastSuccessAt ? (
+                  <p>最近成功同步：{formatSyncDate(response.syncState.lastSuccessAt)}</p>
+                ) : null}
+              </div>
+              <StatsSummarySection
+                isOverallMode={isOverallMode}
+                sparklineSeries={summarySparklineSeries}
+                stats={stats}
+              />
+            </section>
+          ) : null}
 
           {!hasStatsData ? (
             <section className="empty-inline stats-empty" aria-label="统计为空">
               <CalendarDays aria-hidden="true" size={28} />
               <h3>还没有统计缓存</h3>
-              <p>先同步当前周期；总计页可继续按年份查看，年度页可继续进入具体月份。</p>
-              <button
-                className="secondary-action"
-                type="button"
-                onClick={() => void handleSync()}
-                disabled={!hasCredential || isSyncing}
-              >
-                {isSyncing ? "同步中" : "同步统计"}
-              </button>
+              <p>同步当前周期后可查看阅读时长、趋势和偏好。</p>
+              {response?.syncState?.lastSuccessAt ? (
+                <p>最近成功同步：{formatSyncDate(response.syncState.lastSuccessAt)}</p>
+              ) : null}
+              {hasCredential ? (
+                <button className="secondary-action" type="button" onClick={() => void handleSync()} disabled={isSyncing}>
+                  {isSyncing ? "同步中" : "同步统计"}
+                </button>
+              ) : null}
             </section>
           ) : null}
 
@@ -754,22 +753,6 @@ export function StatisticsPage({
       tone: "success"
     });
   }
-}
-
-function describeStatsAnchor(mode: ReadingStatsMode): string {
-  if (mode === "overall") {
-    return "总计页先看长期积累，再从年份继续下钻到月份。";
-  }
-
-  if (mode === "annually") {
-    return "年度视角适合先看全年节奏，再点进具体月份。";
-  }
-
-  if (mode === "monthly") {
-    return "月度视角适合对比相邻月份，定位阅读峰值和偏好波动。";
-  }
-
-  return "周度视角更适合观察短周期节奏变化。";
 }
 
 function resolveReportDataCompleteness(

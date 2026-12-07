@@ -1,0 +1,120 @@
+.reading-guide-workspace {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.app-frame .reading-guide-page-header {
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 8px;
+}
+
+.reading-guide-page-header .reading-guide-search {
+  flex: 0 1 25rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.reading-guide-search input {
+  min-width: 0;
+}
+
+.reading-guide-search > svg,
+.reading-guide-search .bookshelf-search-clear {
+  flex: 0 0 auto;
+}
+
+.reading-guide-search:focus-within {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.reading-guide-workspace .reading-hub-generated-panel {
+  gap: 10px;
+  padding: 10px;
+}
+
+.reading-guide-list-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.reading-guide-type-filters,
+.reading-guide-list-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+}
+
+.reading-guide-type-filters {
+  gap: 6px;
+}
+
+.reading-guide-type-filters .text-button {
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 4px 10px;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.reading-guide-type-filters .text-button[aria-pressed="true"] {
+  border-color: var(--green);
+  color: var(--on-green);
+  background: var(--green);
+}
+
+.reading-guide-type-filters .text-button:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+
+.reading-guide-list-summary {
+  gap: 4px 12px;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.reading-guide-list-summary > :first-child {
+  color: var(--ink);
+  font-weight: 700;
+}
+
+.reading-guide-workspace .empty-inline {
+  align-content: center;
+  gap: 8px;
+  min-height: 0;
+  padding: 20px 8px;
+}
+
+.reading-guide-workspace .empty-inline p {
+  margin: 0;
+}
+
+@media (max-width: 980px) {
+  .app-frame.android-shell .reading-guide-detail-navigation {
+    padding-top: var(--mobile-safe-top);
+  }
+
+  .reading-guide-type-filters .text-button {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 560px) {
+  .reading-guide-page-header .reading-guide-search {
+    flex-basis: 100%;
+  }
+
+  .reading-guide-workspace .reading-hub-book-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

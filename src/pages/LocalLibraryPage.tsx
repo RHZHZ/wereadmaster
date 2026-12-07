@@ -6,7 +6,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type MouseEvent
+  type MouseEvent,
+  type ReactNode
 } from "react";
 import {
   AlertCircle,
@@ -66,11 +67,12 @@ const filterLabels: Record<LocalBookFilter, string> = {
 const localBookFilters: LocalBookFilter[] = ["all", "epub", "txt", "markdown"];
 
 type LocalLibraryPageProps = {
+  mobileNavigation?: ReactNode;
   onOpenBook?: (bookId: string) => void;
   wereadEntries?: ShelfEntry[];
 };
 
-export function LocalLibraryPage({ onOpenBook, wereadEntries = [] }: LocalLibraryPageProps) {
+export function LocalLibraryPage({ mobileNavigation, onOpenBook, wereadEntries = [] }: LocalLibraryPageProps) {
   const [books, setBooks] = useState<LocalBook[]>([]);
   const [progressByBookId, setProgressByBookId] = useState<Record<string, LocalReadingProgress>>({});
   const [filter, setFilter] = useState<LocalBookFilter>("all");
@@ -150,6 +152,8 @@ export function LocalLibraryPage({ onOpenBook, wereadEntries = [] }: LocalLibrar
 
   useEffect(() => {
     function handleGlobalKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey || event.shiftKey) return;
+      if (document.querySelector('.book-search-dialog')) return;
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
         event.preventDefault();
         searchInputRef.current?.focus();
@@ -263,49 +267,55 @@ export function LocalLibraryPage({ onOpenBook, wereadEntries = [] }: LocalLibrar
 
   return (
     <section className="local-library-page" aria-label="本地书库">
-      <header className="local-library-commandbar">
-        <div className="local-library-command-actions">
-          <label className="search-field local-library-command-search">
-            <Search aria-hidden="true" size={18} />
-            <input
-              ref={searchInputRef}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索书名、作者或关键词"
-            />
-            {query ? (
-              <button type="button" aria-label="清空搜索" onClick={handleClearQuery}>
-                <X aria-hidden="true" size={15} />
-              </button>
-            ) : (
-              <kbd>Ctrl + K</kbd>
-            )}
-          </label>
-          <div className="local-library-filter-tabs" role="tablist" aria-label="本地书库格式筛选">
-            {localBookFilters.map((item) => (
-              <button
-                key={item}
-                type="button"
-                role="tab"
-                aria-selected={filter === item}
-                className={filter === item ? "is-active" : ""}
-                onClick={() => handleFilterChange(item)}
-              >
-                {filterLabels[item]}
-              </button>
-            ))}
-          </div>
+      <header className="bookshelf-toolbar browse-page-header local-library-commandbar">
+        <div className="browse-page-heading">
+          {mobileNavigation}
+          <h2>本地书库</h2>
         </div>
+        <button
+          className="sync-button local-library-quick-import"
+          type="button"
+          onClick={() => void handleChooseLocalBookFile()}
+          disabled={isImporting || isChoosing}
+        >
+          <Import aria-hidden="true" size={18} />
+          {isChoosing ? "选择中" : isImporting ? "导入中" : "选择文件"}
+        </button>
+        <label className="search-field local-library-command-search">
+          <Search aria-hidden="true" size={18} />
+          <input
+            ref={searchInputRef}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索书名、作者或关键词"
+          />
+          {query ? (
+            <button type="button" aria-label="清空搜索" onClick={handleClearQuery}>
+              <X aria-hidden="true" size={15} />
+            </button>
+          ) : (
+            <kbd>Ctrl + K</kbd>
+          )}
+        </label>
       </header>
 
-      <div className="local-library-divider" />
-
       <div className="local-library-meta-row">
-        <p>
-          {filter === "all" ? "全部书籍" : `${filterLabels[filter]} 书籍`}
-          <strong>{bookCountLabel}</strong>
-        </p>
+        <div className="local-library-filter-tabs" role="tablist" aria-label="本地书库格式筛选">
+          {localBookFilters.map((item) => (
+            <button
+              key={item}
+              type="button"
+              role="tab"
+              aria-selected={filter === item}
+              className={filter === item ? "is-active" : ""}
+              onClick={() => handleFilterChange(item)}
+            >
+              {filterLabels[item]}
+            </button>
+          ))}
+        </div>
         <div className="local-library-meta-actions">
+          <p aria-label="书籍数量"><strong>{bookCountLabel}</strong></p>
           <span className="local-library-sort-label">排序：最近阅读</span>
           <div className="local-library-view-toggle" aria-label="本地书库视图">
             <button

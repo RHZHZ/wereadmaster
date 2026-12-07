@@ -4,7 +4,8 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type CompositionEvent as ReactCompositionEvent
+  type CompositionEvent as ReactCompositionEvent,
+  type ReactNode
 } from "react";
 import {
   AlertCircle,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import emptyNotes from "../assets/empty-notes.png";
+import { AppDialog } from "../components/AppDialog";
 import { CredentialSetupCard } from "../components/CredentialSetupCard";
 import { ExportFailurePanel } from "../components/ExportFailurePanel";
 import { SkillUpgradeNotice } from "../components/SkillUpgradeNotice";
@@ -69,8 +71,10 @@ import type {
   ReadingItemState
 } from "../lib/types";
 import { useToast } from "../components/ToastProvider";
+import "./notes-bulk-export.css";
 
 type NotesPageProps = {
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   overview?: NotebookOverviewResponse;
   onOverviewChange: (overview: NotebookOverviewResponse | undefined) => void;
@@ -78,7 +82,16 @@ type NotesPageProps = {
   onOpenBookNotes: (book: NotebookBook) => void;
 };
 
+type BulkPreflightState =
+  | { status: "loading" }
+  | { status: "ready"; data: BulkExportPreflight }
+  | { status: "error"; message: string };
+
+type BulkExportRun = { kind: "batch" } | { kind: "retryBook"; title: string } | { kind: "recoverIma" };
+type BulkStopState = { status: "requesting" | "requested" } | { status: "error"; message: string };
+
 export function NotesPage({
+  mobileNavigation,
   credentialStatus,
   overview,
   onOverviewChange,
@@ -95,9 +108,15 @@ export function NotesPage({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<CommandErrorInfo>();
   const [isBulkWizardOpen, setIsBulkWizardOpen] = useState(false);
-  const [bulkPreflight, setBulkPreflight] = useState<BulkExportPreflight>();
+  const [bulkPreflight, setBulkPreflight] = useState<BulkPreflightState>({ status: "loading" });
+  const bulkPreflightRequestRef = useRef(0);
   const [bulkResult, setBulkResult] = useState<BulkExportResponse>();
   const [bulkExportError, setBulkExportError] = useState<string>();
+  const [bulkRun, setBulkRun] = useState<BulkExportRun>();
+  const bulkRunRef = useRef<BulkExportRun>();
+  const [bulkStop, setBulkStop] = useState<BulkStopState>();
+  const bulkStopRequestRef = useRef<Promise<void>>();
+  const [bulkProgressError, setBulkProgressError] = useState<string>();
   const [bulkStrategy, setBulkStrategy] = useState<BulkExportStrategy>("localCachedOnly");
   const [bulkDestination, setBulkDestination] = useState<ExportDestination>("markdown");
   const [bulkImaBodyExportConfirmed, setBulkImaBodyExportConfirmed] = useState(false);
@@ -106,8 +125,7 @@ export function NotesPage({
   const [bulkSearchQuery, setBulkSearchQuery] = useState("");
   const [excludeWithoutExportableNotes, setExcludeWithoutExportableNotes] = useState(true);
   const [bulkProgress, setBulkProgress] = useState<BulkExportProgress>();
-  const [isBulkPreflighting, setIsBulkPreflighting] = useState(false);
-  const [isBulkExporting, setIsBulkExporting] = useState(false);
+  const bulkProgressReadyRef = useRef<Promise<void>>();
   const hasCredential = credentialStatus?.hasCredential === true;
   const { showToast } = useToast();
   const books = overview?.books ?? [];
@@ -204,8 +222,8 @@ export function NotesPage({
     let isMounted = true;
     let unlisten: (() => void) | undefined;
 
-    void listenBulkExportProgress((progress) => {
-      if (isMounted) {
+    const ready = listenBulkExportProgress((progress) => {
+      if (isMounted && bulkRunRef.current && bulkRunRef.current.kind !== "recoverIma") {
         setBulkProgress(progress);
       }
     })
@@ -217,14 +235,22 @@ export function NotesPage({
         }
       })
       .catch((listenError) => {
-        showToast({ message: getCommandErrorMessage(listenError), tone: "error" });
+        if (isMounted) {
+          setBulkProgressError(getCommandErrorMessage(listenError));
+        }
       });
+    bulkProgressReadyRef.current = ready;
 
     return () => {
       isMounted = false;
+      bulkProgressReadyRef.current = undefined;
       unlisten?.();
     };
-  }, [isBulkWizardOpen, showToast]);
+  }, [isBulkWizardOpen]);
+
+  useEffect(() => () => {
+    bulkPreflightRequestRef.current += 1;
+  }, []);
 
   async function loadOverview() {
     if (!hasCredential) {
@@ -270,15 +296,25 @@ export function NotesPage({
     setCommittedQuery("");
   }
 
-  async function handleOpenBulkWizard() {
+  function handleOpenBulkWizard() {
+    if (isBulkWizardOpen || bulkRunRef.current) {
+      return;
+    }
     setIsBulkWizardOpen(true);
-    setBulkResult(undefined);
-    setBulkExportError(undefined);
     setBulkProgress(undefined);
+    setBulkProgressError(undefined);
     setBulkSearchQuery("");
     setExcludeWithoutExportableNotes(true);
     setBulkImaBodyExportConfirmed(false);
-    await runBulkPreflight(undefined, true);
+    void runBulkPreflight(true);
+  }
+
+  function handleCloseBulkWizard() {
+    if (bulkRunRef.current) {
+      return;
+    }
+    bulkPreflightRequestRef.current += 1;
+    setIsBulkWizardOpen(false);
   }
 
   function handleBulkDestinationChange(destination: ExportDestination) {
@@ -288,51 +324,69 @@ export function NotesPage({
     }
   }
 
-  async function runBulkPreflight(
-    bookIds: string[] | undefined,
-    excludeFilter = excludeWithoutExportableNotes
-  ) {
-    setIsBulkPreflighting(true);
-    setError(undefined);
+  async function runBulkPreflight(excludeFilter = excludeWithoutExportableNotes) {
+    if (bulkRunRef.current) {
+      return;
+    }
+    const requestId = ++bulkPreflightRequestRef.current;
+    setBulkPreflight({ status: "loading" });
     setBulkResult(undefined);
     setBulkExportError(undefined);
 
     try {
-      const response = await preflightBulkExport(
-        bookIds && bookIds.length > 0 ? bookIds : undefined,
-        excludeFilter
-      );
-      setBulkPreflight(response);
+      const response = await preflightBulkExport(undefined, excludeFilter);
+      if (requestId !== bulkPreflightRequestRef.current) {
+        return;
+      }
+      setBulkPreflight({ status: "ready", data: response });
       const exportableIds = getBulkExportableIds(response);
       setSelectedBookIds((current) =>
-        bulkStrategy === "selectedBooksOnly"
-          ? current.filter((id) => exportableIds.includes(id))
-          : current.length > 0
-            ? current.filter((id) => exportableIds.includes(id))
-            : exportableIds
+        bulkStrategy !== "selectedBooksOnly" && current.length === 0
+          ? exportableIds
+          : current.filter((id) => exportableIds.includes(id))
       );
     } catch (preflightError) {
-      setError(getCommandErrorInfo(preflightError));
-    } finally {
-      setIsBulkPreflighting(false);
+      if (requestId === bulkPreflightRequestRef.current) {
+        setBulkPreflight({ status: "error", message: getCommandErrorMessage(preflightError) });
+      }
     }
   }
 
+  function beginBulkRun(run: BulkExportRun) {
+    bulkRunRef.current = run;
+    setBulkRun(run);
+    setBulkStop(undefined);
+    setBulkExportError(undefined);
+    setBulkProgress(undefined);
+  }
+
+  async function finishBulkRun() {
+    if (bulkStopRequestRef.current) {
+      // 停止命令使用后端共享标记，避免未返回的停止请求影响下一批。
+      await bulkStopRequestRef.current;
+      bulkStopRequestRef.current = undefined;
+    }
+    bulkRunRef.current = undefined;
+    setBulkRun(undefined);
+  }
+
   async function handleRunBulkExport() {
-    if (!bulkPreflight || (bulkDestination === "ima" && !bulkImaBodyExportConfirmed)) {
+    const selectedIds = bulkStrategy === "selectedBooksOnly" ? selectedBookIds : undefined;
+    if (
+      bulkRunRef.current ||
+      bulkPreflight.status !== "ready" ||
+      bulkPreflight.data.items.length === 0 ||
+      selectedIds?.length === 0 ||
+      (bulkDestination === "ima" && !bulkImaBodyExportConfirmed)
+    ) {
       return;
     }
 
-    setIsBulkExporting(true);
-    setError(undefined);
+    beginBulkRun({ kind: "batch" });
     setBulkResult(undefined);
-    setBulkExportError(undefined);
-    setBulkProgress(undefined);
-
-    const shouldUseSelectedBooks = bulkStrategy === "selectedBooksOnly";
-    const selectedIds = shouldUseSelectedBooks ? selectedBookIds : undefined;
 
     try {
+      await bulkProgressReadyRef.current;
       const response = await exportBulkNotes({
         strategy: bulkStrategy,
         selectedBookIds: selectedIds,
@@ -350,21 +404,20 @@ export function NotesPage({
       setBulkExportError(message);
       showToast({ message, tone: "error" });
     } finally {
-      setIsBulkExporting(false);
+      await finishBulkRun();
     }
   }
 
   async function handleRetryBulkExportItem(bookId: string) {
-    if (!bulkResult || isBulkExporting || isBulkPreflighting) {
+    const item = bulkResult?.report.items.find((entry) => entry.bookId === bookId);
+    if (!item || bulkRunRef.current || bulkPreflight.status !== "ready") {
       return;
     }
 
-    setIsBulkExporting(true);
-    setError(undefined);
-    setBulkExportError(undefined);
-    setBulkProgress(undefined);
+    beginBulkRun({ kind: "retryBook", title: item.title });
 
     try {
+      await bulkProgressReadyRef.current;
       const response = await exportBulkNotes({
         strategy: "syncMissingNotes",
         selectedBookIds: [bookId],
@@ -382,7 +435,7 @@ export function NotesPage({
       setBulkExportError(message);
       showToast({ message, tone: "error" });
     } finally {
-      setIsBulkExporting(false);
+      await finishBulkRun();
     }
   }
 
@@ -391,7 +444,7 @@ export function NotesPage({
     target: ExportTargetResult,
     action?: ImaUnknownResolution,
   ) {
-    if (!target.operationId || isBulkExporting) {
+    if (!target.operationId || bulkRunRef.current) {
       return;
     }
     if (action) {
@@ -404,8 +457,7 @@ export function NotesPage({
         return;
       }
     }
-    setIsBulkExporting(true);
-    setBulkExportError(undefined);
+    beginBulkRun({ kind: "recoverIma" });
     try {
       const next = action
         ? await resolveImaUnknownAttempt({
@@ -440,22 +492,34 @@ export function NotesPage({
     } catch (recoveryError) {
       setBulkExportError(getCommandErrorMessage(recoveryError));
     } finally {
-      setIsBulkExporting(false);
+      await finishBulkRun();
     }
   }
 
-  async function handleCancelBulkExport() {
-    try {
-      await cancelBulkExport();
-      showToast({ message: "已请求停止后续同步，已完成内容会保留在导出报告中。", tone: "warning" });
-    } catch (cancelError) {
-      showToast({ message: getCommandErrorMessage(cancelError), tone: "error" });
+  function handleStopBulkSync() {
+    if (
+      bulkRunRef.current?.kind !== "batch" ||
+      bulkStrategy !== "syncMissingNotes" ||
+      bulkStopRequestRef.current
+    ) {
+      return;
     }
+
+    setBulkStop({ status: "requesting" });
+    bulkStopRequestRef.current = (async () => {
+      try {
+        await bulkProgressReadyRef.current;
+        await cancelBulkExport();
+        setBulkStop({ status: "requested" });
+      } catch (stopError) {
+        bulkStopRequestRef.current = undefined;
+        setBulkStop({ status: "error", message: getCommandErrorMessage(stopError) });
+      }
+    })();
   }
 
   function handleClearBulkExportError() {
     setBulkExportError(undefined);
-    setBulkResult(undefined);
   }
 
   async function handleOpenBulkTargetLink(url: string, fallbackLabel: string) {
@@ -488,38 +552,36 @@ export function NotesPage({
     setBulkExportError(undefined);
     if (nextStrategy === "selectedBooksOnly") {
       setSelectedBookIds([]);
-    } else if (bulkPreflight) {
-      setSelectedBookIds(getBulkExportableIds(bulkPreflight));
+    } else if (bulkPreflight.status === "ready") {
+      setSelectedBookIds(getBulkExportableIds(bulkPreflight.data));
     }
   }
 
   function handleExcludeWithoutExportableNotesChange(checked: boolean) {
     setExcludeWithoutExportableNotes(checked);
-    void runBulkPreflight(undefined, checked);
+    void runBulkPreflight(checked);
   }
 
   return (
     <section className="notes-page" aria-label="笔记中心">
-      <div className="notes-hero">
-        <div>
-          <p className="section-kicker">个人笔记</p>
-          <h3>笔记中心</h3>
-          <p>同步微信读书的划线、想法和书签。</p>
+      <header className="notes-hero browse-page-header">
+        <div className="browse-page-heading">
+          {mobileNavigation}
+          <h2>笔记中心</h2>
         </div>
-        {hasCredential ? (
-          <div className="notes-hero-actions" aria-label="笔记操作">
+        {hasCredential && (hasBooks || isLoading) ? (
+          <div className="notes-hero-actions" role="group" aria-label="笔记操作">
             {hasBooks ? (
               <button
                 className="notes-secondary-action"
                 type="button"
-                onClick={() => void handleOpenBulkWizard()}
-                disabled={isBulkPreflighting || isLoading}
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  handleOpenBulkWizard();
+                }}
+                disabled={isLoading}
               >
-                {isBulkPreflighting ? (
-                  <Loader2 aria-hidden="true" size={18} className="spin" />
-                ) : (
-                  <Download aria-hidden="true" size={18} />
-                )}
+                <Download aria-hidden="true" size={18} />
                 批量导出
               </button>
             ) : null}
@@ -538,16 +600,20 @@ export function NotesPage({
             </button>
           </div>
         ) : null}
-      </div>
+      </header>
 
-      {hasCredential && hasBooks ? (
-        <section className="shelf-summary-row notes-summary-row" aria-label="笔记统计">
-          <SummaryPill label="有笔记书籍" value={overview?.summary.totalBookCount ?? books.length} />
-          <SummaryPill label="总笔记" value={overview?.summary.totalNoteCount ?? 0} />
-          <SummaryPill label="划线" value={totalHighlights} />
-          <SummaryPill label="想法" value={totalThoughts} />
-          <SummaryPill label="书签" value={totalBookmarks} />
-        </section>
+      {hasBooks ? (
+        <label className="search-field notes-search-field">
+          <Search aria-hidden="true" size={18} />
+          <input
+            aria-label="按书名或作者筛选笔记"
+            value={query}
+            onChange={handleQueryInputChange}
+            onCompositionStart={handleQueryCompositionStart}
+            onCompositionEnd={handleQueryCompositionEnd}
+            placeholder="按书名或作者筛选笔记"
+          />
+        </label>
       ) : null}
 
       {!hasCredential ? (
@@ -565,41 +631,6 @@ export function NotesPage({
           <AlertCircle aria-hidden="true" size={18} />
           <span>{getCommandErrorMessage(error)}</span>
         </div>
-      ) : null}
-
-      {hasBooks ? (
-        <label className="search-field notes-search-field">
-          <Search aria-hidden="true" size={18} />
-          <input
-            value={query}
-            onChange={handleQueryInputChange}
-            onCompositionStart={handleQueryCompositionStart}
-            onCompositionEnd={handleQueryCompositionEnd}
-            placeholder="按书名或作者筛选笔记"
-          />
-        </label>
-      ) : null}
-
-      {reviewCandidates.length > 0 ? (
-        <section className="notes-review-panel" aria-label="建议复盘">
-          <div className="notes-review-heading">
-            <div>
-              <p className="section-kicker">建议复盘</p>
-              <h3>优先整理这些有想法的书</h3>
-              <p>按本机笔记数量和已生成报告排序。</p>
-            </div>
-            <span>{reviewCandidates.length} 本</span>
-          </div>
-          <div className="notes-review-grid">
-            {reviewCandidates.map((candidate) => (
-              <ReviewSuggestionCard
-                key={candidate.book.bookId}
-                candidate={candidate}
-                onOpen={onOpenBookNotes}
-              />
-            ))}
-          </div>
-        </section>
       ) : null}
 
       {isLoading && books.length === 0 ? <NotesLoading /> : null}
@@ -632,10 +663,7 @@ export function NotesPage({
       {filteredBooks.length > 0 ? (
         <section className="notes-library" aria-label="有笔记的书">
           <div className="notes-section-heading">
-            <div>
-              <p className="section-kicker">{isFiltering ? "筛选结果" : "笔记书库"}</p>
-              <h3>{isFiltering ? "匹配的笔记书籍" : "全部笔记书籍"}</h3>
-            </div>
+            <h3>{isFiltering ? "匹配的笔记书籍" : "全部笔记书籍"}</h3>
             <span>共 {filteredBooks.length} 本</span>
           </div>
           <div className="notebook-grid">
@@ -646,12 +674,46 @@ export function NotesPage({
         </section>
       ) : null}
 
+      {hasCredential && hasBooks ? (
+        <section className="shelf-summary-row notes-summary-row" aria-label="笔记统计">
+          <SummaryPill label="有笔记书籍" value={overview?.summary.totalBookCount ?? books.length} />
+          <SummaryPill label="总笔记" value={overview?.summary.totalNoteCount ?? 0} />
+          <SummaryPill label="划线" value={totalHighlights} />
+          <SummaryPill label="想法" value={totalThoughts} />
+          <SummaryPill label="书签" value={totalBookmarks} />
+        </section>
+      ) : null}
+
+      {reviewCandidates.length > 0 ? (
+        <section className="notes-review-panel" aria-label="建议复盘">
+          <div className="notes-review-heading">
+            <div>
+              <h3>建议复盘</h3>
+              <p>按本机笔记数量和已生成报告排序。</p>
+            </div>
+            <span>{reviewCandidates.length} 本</span>
+          </div>
+          <div className="notes-review-grid">
+            {reviewCandidates.map((candidate) => (
+              <ReviewSuggestionCard
+                key={candidate.book.bookId}
+                candidate={candidate}
+                onOpen={onOpenBookNotes}
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {isBulkWizardOpen ? (
         <BulkExportWizard
           preflight={bulkPreflight}
           result={bulkResult}
           exportError={bulkExportError}
+          run={bulkRun}
+          stop={bulkStop}
           progress={bulkProgress}
+          progressError={bulkProgressError}
           strategy={bulkStrategy}
           destination={bulkDestination}
           imaBodyExportConfirmed={bulkImaBodyExportConfirmed}
@@ -659,8 +721,6 @@ export function NotesPage({
           excludeWithoutExportableNotes={excludeWithoutExportableNotes}
           selectedBookIds={selectedBookIds}
           searchQuery={bulkSearchQuery}
-          isPreflighting={isBulkPreflighting}
-          isExporting={isBulkExporting}
           onStrategyChange={handleBulkStrategyChange}
           onDestinationChange={handleBulkDestinationChange}
           onImaBodyExportConfirmedChange={setBulkImaBodyExportConfirmed}
@@ -669,15 +729,15 @@ export function NotesPage({
           onExcludeWithoutExportableNotesChange={handleExcludeWithoutExportableNotesChange}
           onSearchQueryChange={setBulkSearchQuery}
           onToggleBook={toggleSelectedBook}
-          onRefresh={() => void runBulkPreflight(undefined)}
+          onRefresh={() => void runBulkPreflight()}
           onExport={() => void handleRunBulkExport()}
           onClearExportError={handleClearBulkExportError}
           onRetryItem={(bookId) => void handleRetryBulkExportItem(bookId)}
           onRecoverImaTarget={(bookId, target, action) =>
             void handleRecoverBulkImaTarget(bookId, target, action)
           }
-          onCancelExport={() => void handleCancelBulkExport()}
-          onClose={() => setIsBulkWizardOpen(false)}
+          onStopSync={handleStopBulkSync}
+          onClose={handleCloseBulkWizard}
         />
       ) : null}
     </section>
@@ -685,10 +745,13 @@ export function NotesPage({
 }
 
 function BulkExportWizard({
-  preflight,
+  preflight: preflightState,
   result,
   exportError,
+  run,
+  stop,
   progress,
+  progressError,
   strategy,
   destination,
   imaBodyExportConfirmed,
@@ -696,8 +759,6 @@ function BulkExportWizard({
   excludeWithoutExportableNotes,
   selectedBookIds,
   searchQuery,
-  isPreflighting,
-  isExporting,
   onStrategyChange,
   onDestinationChange,
   onImaBodyExportConfirmedChange,
@@ -711,13 +772,16 @@ function BulkExportWizard({
   onClearExportError,
   onRetryItem,
   onRecoverImaTarget,
-  onCancelExport,
+  onStopSync,
   onClose
 }: {
-  preflight?: BulkExportPreflight;
+  preflight: BulkPreflightState;
   result?: BulkExportResponse;
   exportError?: string;
+  run?: BulkExportRun;
+  stop?: BulkStopState;
   progress?: BulkExportProgress;
+  progressError?: string;
   strategy: BulkExportStrategy;
   destination: ExportDestination;
   imaBodyExportConfirmed: boolean;
@@ -725,8 +789,6 @@ function BulkExportWizard({
   excludeWithoutExportableNotes: boolean;
   selectedBookIds: string[];
   searchQuery: string;
-  isPreflighting: boolean;
-  isExporting: boolean;
   onStrategyChange: (strategy: BulkExportStrategy) => void;
   onDestinationChange: (destination: ExportDestination) => void;
   onImaBodyExportConfirmedChange: (confirmed: boolean) => void;
@@ -744,29 +806,44 @@ function BulkExportWizard({
     target: ExportTargetResult,
     action?: ImaUnknownResolution,
   ) => void;
-  onCancelExport: () => void;
+  onStopSync: () => void;
   onClose: () => void;
 }) {
   const isSearchComposingRef = useRef(false);
   const [searchDraft, setSearchDraft] = useState(searchQuery);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
   const exportBoundary = getExportAssetBoundary("bulkNotes");
   const selectedCount = selectedBookIds.length;
+  const preflight = preflightState.status === "ready" ? preflightState.data : undefined;
   const exportDisabled =
-    isPreflighting ||
-    isExporting ||
     !preflight ||
     preflight.items.length === 0 ||
     (destination === "ima" && !imaBodyExportConfirmed) ||
     (strategy === "selectedBooksOnly" && selectedCount === 0);
-  const stage = exportError ? "error" : result ? "result" : isExporting ? "running" : "setup";
-  const showStatus = stage !== "result" && stage !== "error" && (isPreflighting || isExporting);
-  const statusTitle = isExporting ? bulkExportProgressTitle(strategy) : "正在预检本地缓存";
-  const statusDescription = isExporting
+  const stage = run ? "running" : result ? "result" : exportError ? "exportError" : preflightState.status;
+  const showRunProgress = stage === "running" && run?.kind !== "recoverIma";
+  const canStopSync = run?.kind === "batch" && strategy === "syncMissingNotes";
+  const statusTitle = run?.kind === "retryBook"
+    ? `正在重试《${run.title}》`
+    : run?.kind === "recoverIma"
+      ? "正在处理 Ima 导出恢复"
+      : run
+        ? bulkExportProgressTitle(strategy)
+        : "正在预检本地缓存";
+  const statusDescription = run?.kind === "batch"
     ? bulkExportProgressDescription(strategy, concurrency, selectedCount)
-    : "正在读取本地笔记概览、单本笔记缓存和已生成复盘缓存，不会请求远端内容。";
+    : run
+      ? "正在处理当前书籍，请等待结果。"
+      : "正在读取本地笔记概览、单本笔记缓存和已生成复盘缓存，不会请求远端内容。";
   const visiblePreflightItems = preflight
     ? filterBulkPreflightItems(preflight.items, strategy === "selectedBooksOnly" ? searchQuery : "")
     : [];
+
+  useEffect(() => {
+    const target = stage === "ready" ? closeButtonRef.current : scrollBodyRef.current;
+    target?.focus({ preventScroll: true });
+  }, [stage]);
 
   useEffect(() => {
     if (!isSearchComposingRef.current) {
@@ -795,65 +872,44 @@ function BulkExportWizard({
   }
 
   return (
-    <div className="bulk-export-backdrop" role="presentation">
-      <section className="bulk-export-dialog" role="dialog" aria-modal="true" aria-label="批量导出向导">
+    <AppDialog
+      open
+      onClose={onClose}
+      className={stage === "ready" ? "bulk-export-dialog" : "bulk-export-dialog notes-bulk-export-dialog--scrollable"}
+      backdropClassName="bulk-export-backdrop"
+      ariaLabel="批量导出向导"
+      disableEscape={!!run}
+      disableBackdropClose
+      initialFocusRef={scrollBodyRef}
+    >
         <div className="bulk-export-heading">
           <div>
             <p className="section-kicker">批量导出</p>
             <h3>导出笔记与已生成复盘</h3>
             <p>{exportBoundary.summary}</p>
           </div>
-          <button className="dialog-close" type="button" onClick={onClose} aria-label="关闭批量导出向导">
+          <button
+            ref={closeButtonRef}
+            className="dialog-close"
+            type="button"
+            onClick={onClose}
+            disabled={!!run}
+            aria-label="关闭批量导出向导"
+          >
             <X aria-hidden="true" size={18} />
           </button>
         </div>
 
-        {showStatus ? (
-          <section className="bulk-export-status" aria-label="批量导出状态" aria-live="polite">
-            <Loader2 aria-hidden="true" size={20} className="spin" />
-            <div>
-              <h4>{statusTitle}</h4>
-              <p>{statusDescription}</p>
-            </div>
-            {isExporting && strategy === "syncMissingNotes" ? (
-              <button className="text-button" type="button" onClick={onCancelExport}>
-                停止后续同步
-              </button>
-            ) : null}
-          </section>
-        ) : null}
-
-        {stage === "setup" ? (
-          preflight ? (
-            <section className="bulk-export-summary" aria-label="批量导出预检结果">
-              <SummaryPill label="可直接导出" value={preflight.readyCount} />
-              <SummaryPill label="需要同步" value={preflight.needsSyncCount} />
-              <SummaryPill label="无可导出" value={preflight.noContentCount} />
-              <SummaryPill label="已有复盘" value={preflight.cachedAiReviewCount} />
-            </section>
-          ) : (
-            <section className="book-detail-loading" aria-label="正在预检批量导出">
-              <Loader2 aria-hidden="true" size={24} className="spin" />
-              <div>
-                <h3>正在读取本地缓存索引</h3>
-                <p>预检只扫描本地笔记概览、单本笔记缓存和已生成复盘缓存。</p>
-              </div>
-            </section>
-          )
-        ) : null}
-
-        {stage === "running" && preflight ? (
-          <section className="bulk-export-run-summary" aria-label="本次导出摘要">
-            <SummaryPill label="导出策略" value={bulkStrategySummaryValue(strategy, selectedCount)} />
+        {stage === "ready" && preflight ? (
+          <section className="bulk-export-summary" aria-label="批量导出预检结果">
             <SummaryPill label="可直接导出" value={preflight.readyCount} />
             <SummaryPill label="需要同步" value={preflight.needsSyncCount} />
+            <SummaryPill label="无可导出" value={preflight.noContentCount} />
             <SummaryPill label="已有复盘" value={preflight.cachedAiReviewCount} />
           </section>
         ) : null}
 
-        {stage === "running" && progress ? <BulkExportProgressPanel progress={progress} /> : null}
-
-        {stage === "setup" && preflight ? (
+        {stage === "ready" && preflight ? (
           <>
             <section className="bulk-export-setup" aria-label="导出设置">
               <section className="bulk-export-boundary" aria-label="批量导出边界">
@@ -895,7 +951,6 @@ function BulkExportWizard({
                   <select
                     value={destination}
                     onChange={(event) => onDestinationChange(event.target.value as ExportDestination)}
-                    disabled={isExporting}
                   >
                     <option value="markdown">仅 Markdown</option>
                     <option value="obsidian">Markdown + Obsidian</option>
@@ -989,91 +1044,150 @@ function BulkExportWizard({
           </>
         ) : null}
 
-        {stage === "result" && result ? (
-          <section className="bulk-export-result" aria-label="批量导出报告">
-            <div>
-              <h3>导出完成</h3>
-              <p>{result.path}</p>
-            </div>
-            <span>{result.files.length} 个文件</span>
-            <div className="bulk-export-result-list">
-              {sortBulkResultItemsFailedFirst(result.report.items).slice(0, 6).map((item) => (
-                <article className="bulk-export-result-item" key={item.bookId}>
-                  <p>
-                    <strong>{item.title}</strong>
-                    <span>{bulkStatusLabel(item.status)} · {item.reason}</span>
-                  </p>
-                  {(item.targets ?? []).map((target) => (
-                    <BulkExportTargetLine
-                      key={`${item.bookId}-${target.target}`}
-                      target={target}
-                      onOpenLink={onOpenTargetLink}
-                      onRetryIma={() => onRecoverImaTarget(item.bookId, target)}
-                      onResolveIma={(action) => onRecoverImaTarget(item.bookId, target, action)}
-                    />
-                  ))}
-                  {item.status === "failed" ||
-                  (item.targets ?? []).some((target) =>
-                    target.status === "failed" && !(target.target === "ima" && target.operationId)
-                  ) ? (
+        {/* 设置页保持既有短窗布局；其他阶段让正文独立滚动，操作区留在底部。 */}
+        {stage !== "ready" ? (
+          <div
+            key={stage}
+            ref={scrollBodyRef}
+            className="notes-bulk-export-body"
+            role="region"
+            aria-label={stage === "result" ? "导出结果明细" : "批量导出详情"}
+            tabIndex={0}
+          >
+            {stage === "loading" || stage === "running" ? (
+              <>
+                <section className="bulk-export-status" aria-label="批量导出状态">
+                  <Loader2 aria-hidden="true" size={20} className="spin" />
+                  <div aria-live="polite">
+                    <h4>{statusTitle}</h4>
+                    <p>{statusDescription}</p>
+                    {run ? <p>任务完成前不能关闭此弹窗。</p> : null}
+                    {canStopSync && stop?.status === "requested" ? <p>已请求停止，正在等待任务收尾。</p> : null}
+                    {canStopSync && stop?.status === "error" ? <p role="alert">停止请求失败：{stop.message}</p> : null}
+                    {showRunProgress && progressError ? (
+                      <p role="alert">无法接收实时进度：{progressError}。导出仍在运行，请等待最终结果。</p>
+                    ) : null}
+                  </div>
+                  {canStopSync ? (
                     <button
-                      className="text-button"
+                      className="text-button notes-bulk-export-stop"
                       type="button"
-                      onClick={() => onRetryItem(item.bookId)}
-                      disabled={isExporting}
+                      onClick={onStopSync}
+                      aria-disabled={stop?.status === "requesting" || stop?.status === "requested"}
                     >
-                      重试 {item.title}
+                      {stop?.status === "requesting" ? "正在请求停止…" : "停止后续同步"}
                     </button>
                   ) : null}
-                </article>
-              ))}
-            </div>
-          </section>
-        ) : null}
+                </section>
+                {run?.kind === "batch" && preflight ? (
+                  <section className="bulk-export-run-summary" aria-label="本次导出摘要">
+                    <SummaryPill label="导出策略" value={bulkStrategySummaryValue(strategy, selectedCount)} />
+                    <SummaryPill label="可直接导出" value={preflight.readyCount} />
+                    <SummaryPill label="需要同步" value={preflight.needsSyncCount} />
+                    <SummaryPill label="已有复盘" value={preflight.cachedAiReviewCount} />
+                  </section>
+                ) : null}
+                {showRunProgress && progress ? <BulkExportProgressPanel progress={progress} /> : null}
+              </>
+            ) : null}
 
-        {stage === "error" && exportError ? (
-          <ExportFailurePanel
-            ariaLabel="批量导出报告"
-            error={exportError}
-            contextTitle="当前不会丢失预检结果和导出设置"
-            contextDescription="可以直接重试，也可以返回设置调整策略。"
-          />
+            {stage === "error" && preflightState.status === "error" ? (
+              <section className="bulk-export-result bulk-export-result--error" role="alert">
+                <div>
+                  <h3>批量导出预检失败</h3>
+                  <p>{preflightState.message}</p>
+                  <p>导出尚未开始。可按当前筛选设置重试预检。</p>
+                </div>
+              </section>
+            ) : null}
+
+            {stage === "result" && result ? (
+              <section className="bulk-export-result" aria-label="批量导出报告">
+                <div>
+                  <h3>导出完成</h3>
+                  <p>{result.path}</p>
+                  <p>共 {result.report.items.length} 本，以下为全部书籍明细。</p>
+                  {exportError ? <p role="alert">书籍导出操作失败：{exportError}</p> : null}
+                </div>
+                <span>{result.files.length} 个文件</span>
+                <div className="bulk-export-result-list">
+                  {sortBulkResultItemsFailedFirst(result.report.items).map((item) => (
+                    <article className="bulk-export-result-item" key={item.bookId}>
+                      <div className="notes-bulk-export-item-details">
+                        <p>
+                          <strong>{item.title}</strong>
+                          {item.author ? <small>{item.author}</small> : null}
+                          <span>{bulkStatusLabel(item.status)} · {item.reason}</span>
+                          {item.notesFile ? <small>笔记文件：{item.notesFile}</small> : null}
+                          {item.aiReviewFile ? <small>复盘文件：{item.aiReviewFile}</small> : null}
+                        </p>
+                        {(item.targets ?? []).map((target) => (
+                          <BulkExportTargetLine
+                            key={`${item.bookId}-${target.target}`}
+                            target={target}
+                            onOpenLink={onOpenTargetLink}
+                            onRetryIma={() => onRecoverImaTarget(item.bookId, target)}
+                            onResolveIma={(action) => onRecoverImaTarget(item.bookId, target, action)}
+                          />
+                        ))}
+                      </div>
+                      {item.status === "failed" ||
+                      (item.targets ?? []).some((target) =>
+                        target.status === "failed" && !(target.target === "ima" && target.operationId)
+                      ) ? (
+                        <button
+                          className="text-button"
+                          type="button"
+                          onClick={() => onRetryItem(item.bookId)}
+                        >
+                          重试 {item.title}
+                        </button>
+                      ) : null}
+                    </article>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            {stage === "exportError" && exportError ? (
+              <ExportFailurePanel
+                ariaLabel="批量导出报告"
+                error={exportError}
+                contextTitle="当前不会丢失预检结果和导出设置"
+                contextDescription="可以直接重试，也可以返回设置调整策略。"
+              />
+            ) : null}
+          </div>
         ) : null}
 
         <div className="bulk-export-actions">
           {stage === "error" ? (
+            <button className="secondary-action" type="button" onClick={onRefresh}>重试预检</button>
+          ) : null}
+          {stage === "exportError" ? (
             <>
-              <button className="text-button" type="button" onClick={onClearExportError} disabled={isExporting}>
+              <button className="text-button" type="button" onClick={onClearExportError}>
                 返回设置
               </button>
               <button className="secondary-action" type="button" onClick={onExport} disabled={exportDisabled}>
                 重试导出
               </button>
             </>
-          ) : (
+          ) : null}
+          {stage === "ready" || stage === "result" ? (
             <>
-              <button
-                className="text-button"
-                type="button"
-                onClick={onRefresh}
-                disabled={isPreflighting || isExporting}
-              >
-                重新预检
-              </button>
+              <button className="text-button" type="button" onClick={onRefresh}>重新预检</button>
               {stage === "result" ? (
-                <button className="secondary-action" type="button" onClick={onClose}>
-                  完成
-                </button>
+                <button className="secondary-action" type="button" onClick={onClose}>完成</button>
               ) : (
                 <button className="secondary-action" type="button" onClick={onExport} disabled={exportDisabled}>
-                  {isBulkBusyText(isPreflighting, isExporting)}
+                  开始导出
                 </button>
               )}
             </>
-          )}
+          ) : null}
         </div>
-      </section>
-    </div>
+    </AppDialog>
   );
 }
 
@@ -1206,7 +1320,7 @@ function BulkExportProgressPanel({ progress }: { progress: BulkExportProgress })
         <span>已导出 {progress.exported}</span>
         <span>失败 {progress.failed}</span>
         <span>跳过 {progress.skipped}</span>
-        <span>取消 {progress.canceled}</span>
+        <span>未同步 {progress.canceled}</span>
       </div>
       {progress.latest ? (
         <p className="bulk-export-progress-latest">
@@ -1354,7 +1468,7 @@ function bulkStatusLabel(status: BulkExportPreflightItem["status"]): string {
     case "failed":
       return "失败";
     case "canceled":
-      return "已取消";
+      return "未开始同步";
     case "skipped":
     default:
       return "已跳过";
@@ -1412,18 +1526,6 @@ function getBulkPreflightRowState(
   };
 }
 
-function isBulkBusyText(isPreflighting: boolean, isExporting: boolean): string {
-  if (isPreflighting) {
-    return "预检中";
-  }
-
-  if (isExporting) {
-    return "导出中";
-  }
-
-  return "开始导出";
-}
-
 function bulkExportProgressTitle(strategy: BulkExportStrategy): string {
   switch (strategy) {
     case "syncMissingNotes":
@@ -1471,7 +1573,7 @@ function bulkExportProgressDescription(
 ): string {
   switch (strategy) {
     case "syncMissingNotes":
-      return `按有界队列读取缺失书籍后导出，当前同步并发 ${concurrency}。已完成内容会保留在报告中。`;
+      return `当前同步并发 ${concurrency}。停止不等于取消导出：只停止未开始的同步和后续外部写入。进行中的任务不受影响，已完成的文件会保留，仍会生成报告。`;
     case "selectedBooksOnly":
       return `正在处理 ${selectedCount} 本选中书籍。`;
     case "localCachedOnly":

@@ -1,4 +1,4 @@
-import monthlyReportArchSceneSrc from "../../../assets/generated/monthly-report-arch-scene.png";
+import monthlyReportArchSceneSrc from "../../../assets/visuals/paper-study/report-arch.webp";
 import { PersonaIllustration } from "../../../components/PersonaIllustration";
 import { getPersonaVisual } from "../../../lib/persona-visuals";
 import {
@@ -51,7 +51,7 @@ export function MonthlyReportPoster({ data }: MonthlyReportPosterProps) {
             draggable={false}
           />
           <div className="monthly-poster-visual" aria-hidden="true">
-            <PersonaIllustration visual={visual} />
+            <PersonaIllustration visual={visual} variant="poster" />
           </div>
         </aside>
       </section>

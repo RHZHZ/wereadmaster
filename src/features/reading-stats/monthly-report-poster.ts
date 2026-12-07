@@ -1,4 +1,5 @@
-import monthlyReportArchSceneSrc from "../../assets/generated/monthly-report-arch-scene.png";
+import monthlyReportArchSceneSrc from "../../assets/visuals/paper-study/report-arch.webp";
+import { drawPersonaLayers, loadDecorativeCanvasImage as loadCanvasImage } from "../../lib/persona-layout";
 import {
   buildReadingPersona,
   extractRepresentativeThemes,
@@ -8,6 +9,7 @@ import { formatDuration } from "../../lib/formatters";
 import {
   getPersonaVisual,
   getPersonaVisualPalette,
+  type PersonaVisual,
   type PersonaVisualPalette
 } from "../../lib/persona-visuals";
 import type { ReadingPersona, ReadingPersonaPatch, ReadingStats } from "../../lib/types";
@@ -441,13 +443,14 @@ async function renderMonthlyReportWideCanvas(data: MonthlyReportPosterData): Pro
   canvas.height = WIDE_REPORT_HEIGHT;
 
   const visual = getPersonaVisual(data.persona);
-  const [personaImage, archSceneImage] = await Promise.all([
+  const [personaImage, propImage, archSceneImage] = await Promise.all([
     loadCanvasImage(visual.assetSrc),
+    loadCanvasImage(visual.propAssetSrc),
     loadCanvasImage(monthlyReportArchSceneSrc)
   ]);
 
   drawWideReportBackground(context, data);
-  drawWideReportCover(context, data, personaImage, archSceneImage);
+  drawWideReportCover(context, data, personaImage, archSceneImage, propImage);
   drawWideReportAnalysis(context, data);
   drawWideReportSidebar(context, data);
   return canvas;
@@ -487,8 +490,8 @@ function buildMonthlyReportStoryPageFileName(
 }
 
 type MonthlyReportStoryImages = {
-  archSceneImage: CanvasImageSource;
-  personaImage: CanvasImageSource;
+  archSceneImage?: CanvasImageSource;
+  personaImage?: CanvasImageSource;
   propImage?: CanvasImageSource;
 };
 
@@ -677,10 +680,7 @@ function drawStoryCoverPage(
   context.font = "700 106px 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif";
   drawCanvasTextLimited(context, storyContext.titleParts.subject, 100, 588, 500, 114, 1);
 
-  drawStoryCoverArchImagePanel(context, 528, 570, 456, 500, images.archSceneImage, images.personaImage, palette);
-  if (images.propImage) {
-    context.drawImage(images.propImage, 842, 932, 132, 132);
-  }
+  drawStoryCoverArchImagePanel(context, 528, 570, 456, 500, images, visual, palette);
 
   context.strokeStyle = "rgba(63, 78, 70, 0.26)";
   context.lineWidth = 2;
@@ -782,52 +782,25 @@ function drawStoryCoverArchImagePanel(
   y: number,
   width: number,
   height: number,
-  archSceneImage: CanvasImageSource,
-  personaImage: CanvasImageSource,
+  images: MonthlyReportStoryImages,
+  visual: PersonaVisual,
   palette: PersonaVisualPalette
 ) {
   context.save();
   drawArchPanel(context, x, y, width, height);
   context.clip();
   context.globalAlpha = 0.84;
-  drawImageCover(context, archSceneImage, x, y, width, height);
+  drawImageCover(context, images.archSceneImage, x, y, width, height);
   context.globalAlpha = 1;
   context.fillStyle = "rgba(246, 241, 228, 0.20)";
   context.fillRect(x, y, width, height);
-  drawStoryCoverPersona(context, personaImage, x + 76, y - 8, 340, 525);
+  drawPersonaLayers(context, visual, images, { x, y, width, height }, "story");
   context.restore();
 
   context.strokeStyle = palette.accentMid;
   context.lineWidth = 2;
   drawArchPanel(context, x, y, width, height);
   context.stroke();
-}
-
-function drawStoryCoverPersona(
-  context: CanvasRenderingContext2D,
-  personaImage: CanvasImageSource,
-  x: number,
-  y: number,
-  width: number,
-  height: number
-) {
-  const image = personaImage as HTMLImageElement;
-  const sourceWidth = Number(image.naturalWidth || image.width || 512);
-  const sourceHeight = Number(image.naturalHeight || image.height || 512);
-  const cropX = sourceWidth * 0.18;
-  const cropWidth = sourceWidth * 0.64;
-
-  context.drawImage(
-    personaImage,
-    cropX,
-    0,
-    cropWidth,
-    sourceHeight,
-    x,
-    y,
-    width,
-    height
-  );
 }
 
 function drawStoryThemesPage(
@@ -1125,8 +1098,9 @@ function drawWideReportBackground(context: CanvasRenderingContext2D, data: Month
 function drawWideReportCover(
   context: CanvasRenderingContext2D,
   data: MonthlyReportPosterData,
-  personaImage: CanvasImageSource,
-  archSceneImage: CanvasImageSource
+  personaImage: CanvasImageSource | undefined,
+  archSceneImage: CanvasImageSource | undefined,
+  propImage: CanvasImageSource | undefined
 ) {
   const visual = getPersonaVisual(data.persona);
   const palette = getPersonaVisualPalette(visual.tone);
@@ -1146,7 +1120,7 @@ function drawWideReportCover(
   context.font = "700 78px 'Noto Serif SC', 'Songti SC', 'SimSun', Georgia, serif";
   drawCanvasTextLimited(context, titleParts.subject, x, 302, width - 28, 84, 1);
 
-  drawArchImagePanel(context, x + 32, 352, 392, 274, archSceneImage, personaImage, palette);
+  drawArchImagePanel(context, x + 32, 352, 392, 274, { archSceneImage, personaImage, propImage }, visual, palette);
 
   const personaTitle = formatMonthlyReportPosterPersonaTitle(
     data.persona.displayTitle ?? data.persona.label,
@@ -1516,19 +1490,19 @@ function drawArchImagePanel(
   y: number,
   width: number,
   height: number,
-  archSceneImage: CanvasImageSource,
-  personaImage: CanvasImageSource,
+  images: MonthlyReportStoryImages,
+  visual: PersonaVisual,
   palette: PersonaVisualPalette
 ) {
   context.save();
   drawArchPanel(context, x, y, width, height);
   context.clip();
   context.globalAlpha = 0.84;
-  drawImageCover(context, archSceneImage, x, y, width, height);
+  drawImageCover(context, images.archSceneImage, x, y, width, height);
   context.globalAlpha = 1;
   context.fillStyle = "rgba(246, 241, 228, 0.24)";
   context.fillRect(x, y, width, height);
-  context.drawImage(personaImage, x + 124, y + 42, 250, 250);
+  drawPersonaLayers(context, visual, images, { x, y, width, height }, "wide");
   context.restore();
 
   context.strokeStyle = palette.accentMid;
@@ -2088,8 +2062,8 @@ function drawKeywords(
 function drawPosterPersona(
   context: CanvasRenderingContext2D,
   data: MonthlyReportPosterData,
-  personaImage: CanvasImageSource,
-  archSceneImage: CanvasImageSource,
+  personaImage: CanvasImageSource | undefined,
+  archSceneImage: CanvasImageSource | undefined,
   propImage?: CanvasImageSource
 ) {
   const visual = getPersonaVisual(data.persona);
@@ -2150,15 +2124,13 @@ function drawPosterPersona(
   );
   context.textAlign = "start";
 
-  context.fillStyle = palette.accentMid;
-  context.beginPath();
-  context.ellipse(panelX + 212, panelY + 492, 132, 38, 0, 0, Math.PI * 2);
-  context.fill();
-
-  context.drawImage(personaImage, panelX + 24, panelY + 238, 372, 372);
-  if (propImage) {
-    context.drawImage(propImage, panelX + 306, panelY + 426, 110, 110);
-  }
+  drawPersonaLayers(
+    context,
+    visual,
+    { personaImage, propImage },
+    { x: panelX, y: panelY, width: panelWidth, height: panelHeight },
+    "poster"
+  );
 }
 
 function drawPersonaTitleRule(
@@ -2237,23 +2209,15 @@ function drawPosterFooter(context: CanvasRenderingContext2D) {
   context.textAlign = "start";
 }
 
-function loadCanvasImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("加载阅读人格插画失败。"));
-    image.src = src;
-  });
-}
-
 function drawImageCover(
   context: CanvasRenderingContext2D,
-  imageSource: CanvasImageSource,
+  imageSource: CanvasImageSource | undefined,
   x: number,
   y: number,
   width: number,
   height: number
 ) {
+  if (!imageSource) return;
   const image = imageSource as HTMLImageElement;
   const sourceWidth = Number(image.naturalWidth || image.width || width);
   const sourceHeight = Number(image.naturalHeight || image.height || height);

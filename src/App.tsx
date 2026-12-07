@@ -13,6 +13,7 @@ import {
   PanelLeftOpen,
   Library,
   NotebookPen,
+  Search,
   Settings,
   ShieldCheck,
   Waypoints,
@@ -26,6 +27,8 @@ import {
 } from "./components/BottomNavigation";
 import { ReadingAssistantLauncher } from "./components/ReadingAssistantLauncher";
 import { useToast } from "./components/ToastProvider";
+import { BookSearchDialog } from "./components/BookSearchDialog";
+import type { BookSearchResult } from "./lib/book-search";
 import type { SettingsCategoryId } from "./pages/SettingsPage";
 import type { BookDecisionSession } from "./pages/book-decision-input-model";
 import {
@@ -446,6 +449,8 @@ export function App() {
     getInitialSidebarCollapsed,
   );
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+  const [isBookSearchOpen, setIsBookSearchOpen] = useState(false);
+  const searchOpenedFromDrawer = useRef(false);
   const [credentialStatus, setCredentialStatus] = useState<CredentialStatus>();
   const [bookshelf, setBookshelf] = useState<BookshelfResponse>();
   const [detailEntry, setDetailEntry] = useState<ShelfEntry>();
@@ -519,7 +524,14 @@ export function App() {
   const [appUpdateProgress, setAppUpdateProgress] =
     useState<AppUpdateInstallProgress>();
   const mobileSidebarTriggerRef = useRef<HTMLButtonElement>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
+  const [hasShelfDetailReturn, setHasShelfDetailReturn] = useState(false);
+  const shelfReturnScrollRef = useRef<number>();
+  const shouldKeepShelfMounted = hasShelfDetailReturn && (
+    activeView === "bookDetail" || activeView === "readingRoute" ||
+    activeView === "bookNotes" || activeView === "bookAiSummary"
+  );
   const pendingAppUpdateRef = useRef<
     Awaited<ReturnType<typeof prepareAppUpdate>>["update"]
   >(null);
@@ -606,7 +618,12 @@ export function App() {
       return;
     }
 
-    workspaceRef.current?.scrollTo({ top: 0, left: 0 });
+    const shelfReturnTop = activeView === "shelf" ? shelfReturnScrollRef.current : undefined;
+    workspaceRef.current?.scrollTo({ top: shelfReturnTop ?? 0, left: 0 });
+    if (!shouldKeepShelfMounted) {
+      shelfReturnScrollRef.current = undefined;
+      setHasShelfDetailReturn(false);
+    }
   }, [activeView, readingHubTab]);
 
   useEffect(() => {
@@ -672,22 +689,92 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (!isMobileSidebarOpen) {
+    const sidebar = sidebarRef.current;
+    if (!isMobileShell || !isMobileSidebarOpen || !sidebar) {
       return;
     }
 
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        closeMobileSidebar({ restoreFocus: true });
-      }
+    const getFocusableElements = () =>
+      Array.from(
+        sidebar.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (element) =>
+          element.getClientRects().length > 0 &&
+          getComputedStyle(element).visibility === "visible",
+      );
+    const backgroundElements = Array.from(sidebar.parentElement?.children ?? [])
+      .filter(
+        (element): element is HTMLElement =>
+          element instanceof HTMLElement &&
+          element !== sidebar &&
+          !element.classList.contains("sidebar-scrim"),
+      )
+      .map((element) => ({ element, wasInert: element.inert }));
+
+    for (const { element } of backgroundElements) {
+      element.inert = true;
     }
+
+    const focusFrame = window.requestAnimationFrame(() => {
+      (getFocusableElements()[0] ?? sidebar).focus();
+    });
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) {
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeMobileSidebar({ restoreFocus: true });
+        return;
+      }
+      if (event.key !== "Tab") {
+        return;
+      }
+
+      const focusableElements = getFocusableElements();
+      const first = focusableElements[0] ?? sidebar;
+      const last = focusableElements[focusableElements.length - 1] ?? sidebar;
+      const active = document.activeElement;
+      if (!sidebar.contains(active) || active === sidebar) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      } else if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
 
     window.addEventListener("keydown", handleKeyDown);
 
     return () => {
+      window.cancelAnimationFrame(focusFrame);
       window.removeEventListener("keydown", handleKeyDown);
+      for (const { element, wasInert } of backgroundElements) {
+        element.inert = wasInert;
+      }
     };
-  }, [isMobileSidebarOpen]);
+  }, [isMobileShell, isMobileSidebarOpen]);
+
+  useEffect(() => {
+    if (isAndroidShell || activeView === "localLibrary" || isBookSearchOpen) return;
+    function handleBookSearchShortcut(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.repeat || event.isComposing || event.keyCode === 229 ||
+        event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k") return;
+      if (!isMobileSidebarOpen && document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      event.preventDefault();
+      searchOpenedFromDrawer.current = isMobileSidebarOpen;
+      setIsMobileSidebarOpen(false);
+      setIsBookSearchOpen(true);
+    }
+    window.addEventListener("keydown", handleBookSearchShortcut);
+    return () => window.removeEventListener("keydown", handleBookSearchShortcut);
+  }, [activeView, isAndroidShell, isBookSearchOpen, isMobileSidebarOpen]);
 
   useEffect(() => {
     const query = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1109,6 +1196,32 @@ export function App() {
     });
   }
 
+  function closeBookSearch() {
+    setIsBookSearchOpen(false);
+    if (searchOpenedFromDrawer.current) {
+      window.requestAnimationFrame(() => mobileSidebarTriggerRef.current?.focus());
+    }
+  }
+
+  function handleSelectBookSearchResult(result: BookSearchResult) {
+    setIsBookSearchOpen(false);
+    if (result.source === "local") {
+      handleOpenLocalBook(result.book.id);
+    } else if (activeView === "shelf") {
+      handleOpenDetailFromShelf(result.book);
+    } else {
+      shelfReturnScrollRef.current = undefined;
+      setHasShelfDetailReturn(false);
+      handleOpenBookDetail(result.book);
+    }
+  }
+
+  function handleOpenDetailFromShelf(entry: ShelfEntry) {
+    shelfReturnScrollRef.current = workspaceRef.current?.scrollTop;
+    setHasShelfDetailReturn(true);
+    handleOpenBookDetail(entry);
+  }
+
   function findShelfBookEntry(bookId: string): ShelfEntry | undefined {
     return bookshelf?.snapshot.entries.find(
       (entry) => entry.type === "book" && entry.id === bookId,
@@ -1477,6 +1590,23 @@ export function App() {
     }
   }
 
+  const hasIntegratedPageHeader = activeView === "shelf" || activeView === "candidateShelf" ||
+    activeView === "localLibrary" || activeView === "notes" || activeView === "stats" ||
+    activeView === "readingReview" || activeView === "discovery";
+  const mobileNavigation = (
+    <button
+      ref={mobileSidebarTriggerRef}
+      className="mobile-sidebar-trigger"
+      type="button"
+      aria-label="打开主导航"
+      aria-controls="app-sidebar"
+      aria-expanded={isMobileSidebarOpen}
+      onClick={() => setIsMobileSidebarOpen(true)}
+    >
+      <Menu aria-hidden="true" size={20} />
+    </button>
+  );
+
   return (
     <div
       className={`app-frame ${isAndroidShell ? "android-shell" : ""} ${
@@ -1493,18 +1623,28 @@ export function App() {
       <button
         className="sidebar-scrim"
         type="button"
+        tabIndex={-1}
+        aria-hidden="true"
         aria-label="关闭主导航"
         onClick={() => closeMobileSidebar({ restoreFocus: true })}
       />
-      <aside className="sidebar" id="app-sidebar" aria-label="主导航">
+      <aside
+        ref={sidebarRef}
+        className="sidebar"
+        id="app-sidebar"
+        role={isMobileShell && isMobileSidebarOpen ? "dialog" : undefined}
+        aria-modal={isMobileShell && isMobileSidebarOpen ? true : undefined}
+        aria-label="主导航"
+        tabIndex={-1}
+      >
         <div className="brand-row">
           <div className="brand">
             <div className="brand-mark" aria-hidden="true">
               <img src="/app-icon.png" alt="" />
             </div>
             <div className="brand-copy">
-              <p className="brand-kicker">WxReadMaster</p>
-              <h1>阅读工作台</h1>
+              <h1>WxReadMaster</h1>
+              <p className="brand-kicker">阅读工作台</p>
             </div>
           </div>
           <button
@@ -1532,6 +1672,19 @@ export function App() {
         </div>
 
         <nav className="nav-list">
+          {!isAndroidShell ? (
+            <button type="button" className="nav-item nav-book-search" aria-label="全局找书"
+              aria-haspopup="dialog" aria-keyshortcuts={activeView !== "localLibrary" ? "Control+K Meta+K" : undefined}
+              title={activeView === "localLibrary" ? "全局找书" : "全局找书 (Ctrl/Cmd+K)"}
+              onClick={() => {
+                searchOpenedFromDrawer.current = isMobileShell && isMobileSidebarOpen;
+                closeMobileSidebar();
+                setIsBookSearchOpen(true);
+              }}>
+              <Search aria-hidden="true" size={20} strokeWidth={1.8} />
+              <span>全局找书</span>
+            </button>
+          ) : null}
           {navigationItems.map((item) => {
             const Icon = item.icon;
             const isShelfContext =
@@ -1712,22 +1865,14 @@ export function App() {
         ref={workspaceRef}
         className={`workspace ${activeView === "localReader" ? "workspace--local-reader" : ""}`}
       >
-        {activeView !== "localReader" ? (
-          <header className="topbar">
-            <button
-              ref={mobileSidebarTriggerRef}
-              className="mobile-sidebar-trigger"
-              type="button"
-              aria-label="打开主导航"
-              aria-controls="app-sidebar"
-              aria-expanded={isMobileSidebarOpen}
-              onClick={() => setIsMobileSidebarOpen(true)}
-            >
-              <Menu aria-hidden="true" size={20} />
-            </button>
+        {activeView !== "localReader" && !hasIntegratedPageHeader ? (
+          <header className={`topbar${activeView === "dashboard" ? " topbar--dashboard" : ""}`}>
+            {mobileNavigation}
             <div className="topbar-title">
-              <p className="section-kicker">{activeItem.description}</p>
-              <h2>{activeItem.label}</h2>
+              {activeView !== "dashboard" ? (
+                <p className="section-kicker">{activeItem.description}</p>
+              ) : null}
+              <h2>{activeView === "dashboard" ? "阅读总览" : activeItem.label}</h2>
             </div>
           </header>
         ) : null}
@@ -1759,21 +1904,27 @@ export function App() {
             onReadingStatsCacheChange={handleReadingStatsChange}
           />
         ) : null}
-          {activeView === "shelf" ? (
-          <BookshelfPage
-            credentialStatus={credentialStatus}
-            bookshelf={bookshelf}
-            isLoading={isLoading}
-            isSyncing={isSyncing}
-            error={commandError}
-            onSync={handleSyncShelf}
-            onOpenSettings={handleOpenSettings}
-            onOpenDetail={handleOpenBookDetail}
-            onSearchInDiscovery={handleSearchShelfEntryInDiscovery}
-          />
+          {activeView === "shelf" || shouldKeepShelfMounted ? (
+          <div hidden={activeView !== "shelf"} style={activeView === "shelf" ? { display: "contents" } : undefined}>
+            <BookshelfPage
+              isActive={activeView === "shelf"}
+              allowSplitPreview={!isAndroidShell}
+              mobileNavigation={mobileNavigation}
+              credentialStatus={credentialStatus}
+              bookshelf={bookshelf}
+              isLoading={isLoading}
+              isSyncing={isSyncing}
+              error={commandError}
+              onSync={handleSyncShelf}
+              onOpenSettings={handleOpenSettings}
+              onOpenDetail={handleOpenDetailFromShelf}
+              onSearchInDiscovery={handleSearchShelfEntryInDiscovery}
+            />
+          </div>
         ) : null}
           {activeView === "candidateShelf" ? (
           <CandidateBookshelfPage
+            mobileNavigation={mobileNavigation}
             credentialStatus={credentialStatus}
             bookshelf={bookshelf}
             readingStatsCache={readingStatsCache}
@@ -1786,6 +1937,7 @@ export function App() {
         ) : null}
           {activeView === "localLibrary" ? (
           <LocalLibraryPage
+            mobileNavigation={mobileNavigation}
             onOpenBook={handleOpenLocalBook}
             wereadEntries={bookshelf?.snapshot.entries}
           />
@@ -1841,6 +1993,7 @@ export function App() {
         ) : null}
           {activeView === "notes" ? (
           <NotesPage
+            mobileNavigation={mobileNavigation}
             credentialStatus={credentialStatus}
             overview={notesOverview}
             onOverviewChange={setNotesOverview}
@@ -1912,6 +2065,7 @@ export function App() {
         ) : null}
           {activeView === "stats" ? (
           <StatisticsPage
+            mobileNavigation={mobileNavigation}
             credentialStatus={credentialStatus}
             cache={readingStatsCache}
             onCacheChange={handleReadingStatsChange}
@@ -1925,6 +2079,7 @@ export function App() {
         ) : null}
           {activeView === "readingReview" ? (
           <ReadingHubPage
+            mobileNavigation={mobileNavigation}
             credentialStatus={credentialStatus}
             cache={readingStatsCache}
             onCacheChange={handleReadingStatsChange}
@@ -1932,6 +2087,7 @@ export function App() {
             activeTab={readingHubTab}
             onOpenBookSummary={handleOpenBookAiSummaryFromHub}
             onPrepareAssetUpdate={handlePrepareAssetUpdate}
+            onOpenBookshelf={() => handleNavigate("shelf")}
             onOpenNotes={() => handleNavigate("notes")}
             onOpenReadingAssets={() => setReadingHubTab("guides")}
             onOpenReadingReport={() => setReadingHubTab("report")}
@@ -1943,6 +2099,7 @@ export function App() {
         ) : null}
           {activeView === "discovery" ? (
           <DiscoveryPage
+            mobileNavigation={mobileNavigation}
             credentialStatus={credentialStatus}
             bookshelf={bookshelf}
             readingStatsCache={readingStatsCache}
@@ -2031,6 +2188,9 @@ export function App() {
             onViewAppUpdate={handleReviewedAppUpdate}
           />
         </Suspense>
+      ) : null}
+      {!isAndroidShell && isBookSearchOpen ? (
+        <BookSearchDialog shelf={bookshelf?.snapshot.entries} onClose={closeBookSearch} onSelect={handleSelectBookSearchResult} />
       ) : null}
       <AppUpdateDialog
         open={isAppUpdateDialogOpen}

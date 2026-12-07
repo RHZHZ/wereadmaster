@@ -8,6 +8,7 @@ use std::{
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 
 use crate::{
@@ -32,8 +33,8 @@ use crate::{
     },
     mappers::notes::{
         build_book_notes_record, map_bookmark_list_response, map_mine_reviews_page,
-        map_notebook_overview_page, BookNotesRecord, HighlightRecord, NotebookBookRecord,
-        ThoughtRecord,
+        map_notebook_overview_page, BookNotesRecord, BookmarkListRecord, HighlightRecord,
+        NotebookBookRecord, ThoughtRecord,
     },
     repositories::{
         cache::RawCacheRepository,
@@ -76,6 +77,40 @@ pub struct NotebookOverviewSummary {
 pub struct NotebookOverviewResponse {
     pub books: Vec<NotebookBookRecord>,
     pub summary: NotebookOverviewSummary,
+    pub sync_state: Option<SyncStateRecord>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum NoteSyncCoverageScope {
+    Book(String),
+    KnownBooks,
+    Library,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSyncIndexState {
+    pub lexical: String,
+    pub embedding: String,
+    pub embedding_freshness: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSyncCoverage {
+    pub scope: String,
+    pub known_book_count: usize,
+    pub synced_book_count: usize,
+    pub partial_book_count: usize,
+    pub local_note_count: usize,
+    pub retrievable_note_count: usize,
+    pub source_coverage: String,
+    pub last_successful_sync_at: Option<String>,
+    pub coverage_revision: String,
+    pub remote_completeness: String,
+    pub index_state: NoteSyncIndexState,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sync_state: Option<SyncStateRecord>,
 }
 
@@ -311,6 +346,20 @@ impl NotesService {
         }
     }
 
+    /// 仅枚举远端可访问书籍，不写入 notebook_books 或全局 notes 同步状态。
+    /// 笔记同步任务使用此入口建立自己的书籍队列，避免覆盖用户已有的本地书籍目录。
+    pub async fn list_remote_notebook_books(
+        &self,
+        count: Option<i64>,
+    ) -> Result<Vec<NotebookBookRecord>, AppError> {
+        let page_size = clamp_page_size(count, DEFAULT_NOTEBOOK_PAGE_SIZE);
+        let gateway = WereadGateway::new(self.app.clone())?;
+        let (books, _) = fetch_all_notebooks(&gateway, page_size).await?;
+        let mut books = dedupe_notebook_books(books);
+        sort_notebook_books(&mut books);
+        Ok(books)
+    }
+
     pub async fn get_book_notes(&self, book_id: String) -> Result<BookNotesRecord, AppError> {
         let normalized_book_id = normalize_book_id(&book_id)?;
         let started_at = current_unix_seconds();
@@ -327,55 +376,17 @@ impl NotesService {
         match result {
             Ok((bookmark_raw, bookmark_record, thoughts, review_raw_pages)) => {
                 let completed_at = current_unix_seconds();
-                let highlights = dedupe_highlights(bookmark_record.highlights);
-                let thoughts = dedupe_thoughts(thoughts);
-                let transaction = connection.transaction().map_err(AppError::from)?;
-                replace_highlights(
-                    &transaction,
+                let notes = commit_fetched_book_notes(
+                    &mut connection,
                     &normalized_book_id,
-                    &highlights,
-                    &completed_at,
-                )?;
-                replace_thoughts(&transaction, &normalized_book_id, &thoughts, &completed_at)?;
-                RawCacheRepository::new(&transaction)
-                    .put_json(
-                        NOTES_CACHE_NAMESPACE,
-                        &format!("{normalized_book_id}:bookmarks"),
-                        &bookmark_raw,
-                        &completed_at,
-                    )
-                    .map_err(AppError::from)?;
-                RawCacheRepository::new(&transaction)
-                    .put_json(
-                        NOTES_CACHE_NAMESPACE,
-                        &format!("{normalized_book_id}:reviews"),
-                        &json!({ "pages": review_raw_pages }),
-                        &completed_at,
-                    )
-                    .map_err(AppError::from)?;
-                SyncStateRepository::new(&transaction)
-                    .mark_success(NOTES_SECTION, &completed_at)
-                    .map_err(AppError::from)?;
-                transaction.commit().map_err(AppError::from)?;
-
-                // 检索语料和 FTS 都是可重建的派生数据。维护失败不能反向回滚
-                // 已成功提交的源笔记、原始缓存和同步状态。
-                maintain_book_retrieval_index_non_blocking(
-                    &connection,
-                    &normalized_book_id,
-                    &completed_at,
-                );
-
-                let book =
-                    read_notebook_book(&connection, &normalized_book_id)?.or(bookmark_record.book);
-
-                Ok(build_book_notes_record(
-                    &normalized_book_id,
-                    book,
-                    highlights,
+                    bookmark_raw,
+                    bookmark_record,
                     thoughts,
-                    bookmark_record.chapters,
-                ))
+                    review_raw_pages,
+                    &completed_at,
+                    true,
+                )?;
+                Ok(notes)
             }
             Err(error) => {
                 let attempted_at = current_unix_seconds();
@@ -389,6 +400,44 @@ impl NotesService {
                 Err(error)
             }
         }
+    }
+
+    /// 为可恢复的笔记同步任务写入单本书的源数据。
+    /// 该入口不修改全局 notes 同步状态，避免后台任务与用户手动同步互相覆盖状态。
+    pub async fn sync_book_notes_for_task(
+        &self,
+        book_id: String,
+        job_id: &str,
+        execution_id: &str,
+    ) -> Result<BookNotesRecord, AppError> {
+        let normalized_book_id = normalize_book_id(&book_id)?;
+        let mut connection = self.open_connection()?;
+        let gateway = WereadGateway::new(self.app.clone())?;
+        let (bookmark_raw, bookmark_record, thoughts, review_raw_pages) =
+            fetch_book_notes(&gateway, &normalized_book_id).await?;
+        let completed_at = current_unix_seconds();
+        commit_fetched_book_notes_with_execution(
+            &mut connection,
+            &normalized_book_id,
+            bookmark_raw,
+            bookmark_record,
+            thoughts,
+            review_raw_pages,
+            &completed_at,
+            false,
+            job_id,
+            execution_id,
+        )
+    }
+
+    pub fn get_note_sync_coverage(
+        &self,
+        scope: String,
+        book_id: Option<String>,
+    ) -> Result<NoteSyncCoverage, AppError> {
+        let scope = parse_note_sync_coverage_scope(&scope, book_id)?;
+        let connection = self.open_connection()?;
+        read_note_sync_coverage(&connection, scope)
     }
 
     pub async fn export_book_notes_markdown(
@@ -1358,6 +1407,283 @@ fn read_all_cached_book_notes(
         .collect()
 }
 
+fn parse_note_sync_coverage_scope(
+    scope: &str,
+    book_id: Option<String>,
+) -> Result<NoteSyncCoverageScope, AppError> {
+    match scope {
+        "book" => {
+            let book_id = book_id
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| AppError::InvalidPayload("当前书范围缺少 bookId。".to_string()))?;
+            Ok(NoteSyncCoverageScope::Book(book_id))
+        }
+        "knownBooks" => Ok(NoteSyncCoverageScope::KnownBooks),
+        "library" => Ok(NoteSyncCoverageScope::Library),
+        _ => Err(AppError::InvalidPayload(
+            "笔记覆盖范围必须是 book、knownBooks 或 library。".to_string(),
+        )),
+    }
+}
+
+fn read_note_sync_coverage(
+    connection: &rusqlite::Connection,
+    scope: NoteSyncCoverageScope,
+) -> Result<NoteSyncCoverage, AppError> {
+    let scope_key = match &scope {
+        NoteSyncCoverageScope::Book(book_id) => format!("book:{book_id}"),
+        NoteSyncCoverageScope::KnownBooks => "knownBooks".to_string(),
+        NoteSyncCoverageScope::Library => "library".to_string(),
+    };
+    let book_ids = read_coverage_book_ids(connection, &scope)?;
+    let known_book_count = book_ids.len();
+    let local_book_ids = read_local_note_book_ids(connection, &scope)?;
+    let synced_book_count = local_book_ids.len();
+    let sync_state = SyncStateRepository::new(connection)
+        .get(NOTES_SECTION)
+        .map_err(AppError::from)?;
+    let last_successful_sync_at = sync_state
+        .as_ref()
+        .and_then(|state| state.last_success_at.clone());
+
+    let local_note_count = count_local_notes(connection, &scope)?;
+    let retrievable_note_count = count_retrievable_notes(connection, &scope)?;
+    let lexical = if db::retrieval_fts_available(connection) {
+        "ready"
+    } else {
+        "likeFallback"
+    };
+    let (embedding, embedding_freshness) =
+        read_embedding_coverage_state(connection, retrievable_note_count)?;
+
+    // 当前表结构只记录 notes section 的全局同步状态，没有可靠的书籍级完成位。
+    // 因此跨书范围不能把“有本地数据”误报为远端完整；有本地数据的书统一标记为 partial。
+    let partial_book_count = match scope {
+        NoteSyncCoverageScope::Book(_) => 0,
+        NoteSyncCoverageScope::KnownBooks | NoteSyncCoverageScope::Library => {
+            if last_successful_sync_at.is_some() {
+                synced_book_count
+            } else {
+                0
+            }
+        }
+    };
+    let source_coverage = if known_book_count == 0 && local_note_count == 0 {
+        "unknown"
+    } else if last_successful_sync_at.is_none() {
+        "localOnly"
+    } else if partial_book_count > 0 || synced_book_count < known_book_count {
+        "partial"
+    } else {
+        "localSyncedOnly"
+    };
+
+    let coverage_revision = build_coverage_revision(
+        &scope_key,
+        known_book_count,
+        synced_book_count,
+        local_note_count,
+        retrievable_note_count,
+        last_successful_sync_at.as_deref(),
+        sync_state
+            .as_ref()
+            .and_then(|state| state.last_attempt_at.as_deref()),
+    );
+
+    Ok(NoteSyncCoverage {
+        scope: scope_key,
+        known_book_count,
+        synced_book_count,
+        partial_book_count,
+        local_note_count,
+        retrievable_note_count,
+        source_coverage: source_coverage.to_string(),
+        last_successful_sync_at,
+        coverage_revision,
+        remote_completeness: "unknown".to_string(),
+        index_state: NoteSyncIndexState {
+            lexical: lexical.to_string(),
+            embedding,
+            embedding_freshness,
+        },
+        sync_state,
+    })
+}
+
+fn read_coverage_book_ids(
+    connection: &rusqlite::Connection,
+    scope: &NoteSyncCoverageScope,
+) -> Result<Vec<String>, AppError> {
+    match scope {
+        NoteSyncCoverageScope::Book(book_id) => Ok(vec![book_id.clone()]),
+        NoteSyncCoverageScope::KnownBooks => connection
+            .prepare(
+                "SELECT book_id FROM highlights
+                 UNION SELECT book_id FROM thoughts
+                 ORDER BY book_id",
+            )
+            .map_err(AppError::from)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(AppError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from),
+        NoteSyncCoverageScope::Library => connection
+            .prepare(
+                "SELECT book_id FROM notebook_books
+                 UNION SELECT book_id FROM highlights
+                 UNION SELECT book_id FROM thoughts
+                 ORDER BY book_id",
+            )
+            .map_err(AppError::from)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(AppError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from),
+    }
+}
+
+fn read_local_note_book_ids(
+    connection: &rusqlite::Connection,
+    scope: &NoteSyncCoverageScope,
+) -> Result<Vec<String>, AppError> {
+    match scope {
+        NoteSyncCoverageScope::Book(book_id) => connection
+            .prepare(
+                "SELECT book_id FROM (
+                     SELECT book_id FROM highlights WHERE book_id = ?1
+                     UNION SELECT book_id FROM thoughts WHERE book_id = ?1
+                 ) ORDER BY book_id",
+            )
+            .map_err(AppError::from)?
+            .query_map([book_id], |row| row.get::<_, String>(0))
+            .map_err(AppError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from),
+        NoteSyncCoverageScope::KnownBooks | NoteSyncCoverageScope::Library => connection
+            .prepare(
+                "SELECT book_id FROM (
+                     SELECT book_id FROM highlights
+                     UNION SELECT book_id FROM thoughts
+                 ) ORDER BY book_id",
+            )
+            .map_err(AppError::from)?
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(AppError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::from),
+    }
+}
+
+fn count_local_notes(
+    connection: &rusqlite::Connection,
+    scope: &NoteSyncCoverageScope,
+) -> Result<usize, AppError> {
+    let count = match scope {
+        NoteSyncCoverageScope::Book(book_id) => connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM highlights WHERE book_id = ?1)
+                  + (SELECT COUNT(*) FROM thoughts WHERE book_id = ?1)",
+            [book_id],
+            |row| row.get::<_, i64>(0),
+        ),
+        NoteSyncCoverageScope::KnownBooks | NoteSyncCoverageScope::Library => connection.query_row(
+            "SELECT (SELECT COUNT(*) FROM highlights)
+                      + (SELECT COUNT(*) FROM thoughts)",
+            [],
+            |row| row.get::<_, i64>(0),
+        ),
+    }
+    .map_err(AppError::from)?;
+    Ok(count.max(0) as usize)
+}
+
+fn count_retrievable_notes(
+    connection: &rusqlite::Connection,
+    scope: &NoteSyncCoverageScope,
+) -> Result<usize, AppError> {
+    let count = match scope {
+        NoteSyncCoverageScope::Book(book_id) => connection.query_row(
+            "SELECT COUNT(*) FROM retrieval_documents
+             WHERE book_id = ?1 AND deleted_at IS NULL
+               AND source_type IN ('highlight', 'thought')",
+            [book_id],
+            |row| row.get::<_, i64>(0),
+        ),
+        NoteSyncCoverageScope::KnownBooks | NoteSyncCoverageScope::Library => connection.query_row(
+            "SELECT COUNT(*) FROM retrieval_documents
+                 WHERE deleted_at IS NULL AND source_type IN ('highlight', 'thought')",
+            [],
+            |row| row.get::<_, i64>(0),
+        ),
+    }
+    .map_err(AppError::from)?;
+    Ok(count.max(0) as usize)
+}
+
+fn read_embedding_coverage_state(
+    connection: &rusqlite::Connection,
+    retrievable_note_count: usize,
+) -> Result<(String, String), AppError> {
+    let profile = connection
+        .query_row(
+            "SELECT status, total_document_count, indexed_document_count
+             FROM retrieval_index_profiles
+             WHERE status IN ('ready', 'building', 'failed', 'cancelled')
+             ORDER BY updated_at DESC, id DESC LIMIT 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(AppError::from)?;
+    let Some((status, total, indexed)) = profile else {
+        return Ok(("notConfigured".to_string(), "unknown".to_string()));
+    };
+    let embedding = match status.as_str() {
+        "ready" => "ready",
+        "building" => "building",
+        "failed" | "cancelled" => "failed",
+        _ => "notConfigured",
+    };
+    let freshness = if status == "ready" {
+        if indexed.max(0) as usize >= retrievable_note_count
+            && total.max(0) as usize >= retrievable_note_count
+        {
+            "fresh"
+        } else {
+            "stale"
+        }
+    } else {
+        "unknown"
+    };
+    Ok((embedding.to_string(), freshness.to_string()))
+}
+
+fn build_coverage_revision(
+    scope: &str,
+    known_book_count: usize,
+    synced_book_count: usize,
+    local_note_count: usize,
+    retrievable_note_count: usize,
+    last_success_at: Option<&str>,
+    last_attempt_at: Option<&str>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"note-coverage-v1\0");
+    hasher.update(scope.as_bytes());
+    hasher.update(format!(
+        "|{known_book_count}|{synced_book_count}|{local_note_count}|{retrievable_note_count}|{}|{}",
+        last_success_at.unwrap_or_default(),
+        last_attempt_at.unwrap_or_default()
+    ));
+    let digest = format!("{:x}", hasher.finalize());
+    format!("cov-{}", &digest[..16])
+}
+
 fn note_source_deep_link(
     book_id: &str,
     chapter_uid: Option<i64>,
@@ -1637,6 +1963,135 @@ fn dedupe_notebook_books(books: Vec<NotebookBookRecord>) -> Vec<NotebookBookReco
         .collect()
 }
 
+fn sort_notebook_books(books: &mut [NotebookBookRecord]) {
+    books.sort_by(|left, right| {
+        right
+            .total_note_count
+            .cmp(&left.total_note_count)
+            .then_with(|| right.sort.cmp(&left.sort))
+            .then_with(|| left.title.cmp(&right.title))
+    });
+}
+
+fn commit_fetched_book_notes(
+    connection: &mut rusqlite::Connection,
+    normalized_book_id: &str,
+    bookmark_raw: Value,
+    bookmark_record: BookmarkListRecord,
+    thoughts: Vec<ThoughtRecord>,
+    review_raw_pages: Vec<Value>,
+    completed_at: &str,
+    mark_global_sync: bool,
+) -> Result<BookNotesRecord, AppError> {
+    commit_fetched_book_notes_inner(
+        connection,
+        normalized_book_id,
+        bookmark_raw,
+        bookmark_record,
+        thoughts,
+        review_raw_pages,
+        completed_at,
+        mark_global_sync,
+        None,
+    )
+}
+
+fn commit_fetched_book_notes_with_execution(
+    connection: &mut rusqlite::Connection,
+    normalized_book_id: &str,
+    bookmark_raw: Value,
+    bookmark_record: BookmarkListRecord,
+    thoughts: Vec<ThoughtRecord>,
+    review_raw_pages: Vec<Value>,
+    completed_at: &str,
+    mark_global_sync: bool,
+    job_id: &str,
+    execution_id: &str,
+) -> Result<BookNotesRecord, AppError> {
+    commit_fetched_book_notes_inner(
+        connection,
+        normalized_book_id,
+        bookmark_raw,
+        bookmark_record,
+        thoughts,
+        review_raw_pages,
+        completed_at,
+        mark_global_sync,
+        Some((job_id, execution_id)),
+    )
+}
+
+fn commit_fetched_book_notes_inner(
+    connection: &mut rusqlite::Connection,
+    normalized_book_id: &str,
+    bookmark_raw: Value,
+    bookmark_record: BookmarkListRecord,
+    thoughts: Vec<ThoughtRecord>,
+    review_raw_pages: Vec<Value>,
+    completed_at: &str,
+    mark_global_sync: bool,
+    execution_guard: Option<(&str, &str)>,
+) -> Result<BookNotesRecord, AppError> {
+    let highlights = dedupe_highlights(bookmark_record.highlights);
+    let thoughts = dedupe_thoughts(thoughts);
+    let chapters = bookmark_record.chapters;
+    let book_from_remote = bookmark_record.book;
+    let transaction = connection.transaction().map_err(AppError::from)?;
+    if let Some((job_id, execution_id)) = execution_guard {
+        let owned: i64 = transaction
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM note_sync_jobs
+                    WHERE id = ?1 AND execution_id = ?2
+                      AND status IN ('running', 'indexing', 'cancel_requested')
+                )",
+                rusqlite::params![job_id, execution_id],
+                |row| row.get(0),
+            )
+            .map_err(AppError::from)?;
+        if owned == 0 {
+            return Err(AppError::Storage("笔记同步任务执行权已失效。".to_string()));
+        }
+    }
+    replace_highlights(&transaction, normalized_book_id, &highlights, completed_at)?;
+    replace_thoughts(&transaction, normalized_book_id, &thoughts, completed_at)?;
+    RawCacheRepository::new(&transaction)
+        .put_json(
+            NOTES_CACHE_NAMESPACE,
+            &format!("{normalized_book_id}:bookmarks"),
+            &bookmark_raw,
+            completed_at,
+        )
+        .map_err(AppError::from)?;
+    RawCacheRepository::new(&transaction)
+        .put_json(
+            NOTES_CACHE_NAMESPACE,
+            &format!("{normalized_book_id}:reviews"),
+            &json!({ "pages": review_raw_pages }),
+            completed_at,
+        )
+        .map_err(AppError::from)?;
+    if mark_global_sync {
+        SyncStateRepository::new(&transaction)
+            .mark_success(NOTES_SECTION, completed_at)
+            .map_err(AppError::from)?;
+    }
+    transaction.commit().map_err(AppError::from)?;
+
+    // 检索语料和 FTS 都是可重建的派生数据。维护失败不能反向回滚
+    // 已成功提交的源笔记与原始缓存。
+    maintain_book_retrieval_index_non_blocking(connection, normalized_book_id, completed_at);
+
+    let book = read_notebook_book(connection, normalized_book_id)?.or(book_from_remote);
+    Ok(build_book_notes_record(
+        normalized_book_id,
+        book,
+        highlights,
+        thoughts,
+        chapters,
+    ))
+}
+
 fn dedupe_highlights(highlights: Vec<HighlightRecord>) -> Vec<HighlightRecord> {
     let mut seen = BTreeSet::new();
     highlights
@@ -1764,15 +2219,20 @@ fn current_unix_seconds() -> String {
 mod tests {
     use crate::{
         db::initialize_schema,
-        mappers::notes::{map_notebook_overview_page, HighlightRecord, ThoughtRecord},
+        mappers::notes::{
+            map_notebook_overview_page, BookmarkListRecord, HighlightRecord, NoteChapterRecord,
+            ThoughtRecord,
+        },
+        repositories::note_sync::{CreateNoteSyncJob, NoteSyncBookSeed, NoteSyncRepository},
         repositories::sync_state::SyncStateRepository,
         services::retrieval::{plan_note_retrieval, search_book_notes},
     };
 
     use super::{
-        maintain_book_retrieval_index_non_blocking, read_highlights, read_notebook_book,
-        read_thoughts, replace_highlights, replace_notebook_books, replace_thoughts,
-        sanitize_file_stem, NOTES_SECTION,
+        commit_fetched_book_notes, commit_fetched_book_notes_with_execution,
+        maintain_book_retrieval_index_non_blocking, read_highlights, read_note_sync_coverage,
+        read_notebook_book, read_thoughts, replace_highlights, replace_notebook_books,
+        replace_thoughts, sanitize_file_stem, NoteSyncCoverageScope, NOTES_SECTION,
     };
 
     #[test]
@@ -1798,6 +2258,144 @@ mod tests {
         replace_thoughts(&connection, "b1", &[], "100").expect("thoughts should clear");
 
         assert_eq!(book.total_note_count, 6);
+    }
+
+    #[test]
+    fn task_note_commit_writes_sources_without_touching_global_sync_state() {
+        let mut connection = rusqlite::Connection::open_in_memory().expect("database should open");
+        initialize_schema(&connection).expect("schema should initialize");
+        let result = commit_fetched_book_notes(
+            &mut connection,
+            "b1",
+            serde_json::json!({"updated": []}),
+            BookmarkListRecord {
+                book: None,
+                chapters: vec![NoteChapterRecord {
+                    book_id: "b1".to_string(),
+                    chapter_uid: 1,
+                    chapter_idx: 0,
+                    title: "第一章".to_string(),
+                    word_count: None,
+                    level: 0,
+                    raw_json: "{}".to_string(),
+                }],
+                highlights: vec![HighlightRecord {
+                    bookmark_id: "h1".to_string(),
+                    book_id: "b1".to_string(),
+                    chapter_uid: Some(1),
+                    chapter_title: Some("第一章".to_string()),
+                    mark_text: "任务同步划线".to_string(),
+                    create_time: Some(100),
+                    range_text: None,
+                    deep_link: None,
+                    raw_json: "{}".to_string(),
+                }],
+            },
+            vec![ThoughtRecord {
+                review_id: "t1".to_string(),
+                book_id: "b1".to_string(),
+                content: "任务同步想法".to_string(),
+                abstract_text: None,
+                create_time: Some(101),
+                star: None,
+                chapter_name: Some("第一章".to_string()),
+                chapter_uid: Some(1),
+                range_text: None,
+                deep_link: None,
+                is_finish: None,
+                raw_json: "{}".to_string(),
+            }],
+            vec![serde_json::json!({"reviews": []})],
+            "200",
+            false,
+        )
+        .expect("task commit should succeed");
+
+        assert_eq!(result.highlights.len(), 1);
+        assert_eq!(result.thoughts.len(), 1);
+        assert_eq!(
+            read_highlights(&connection, "b1")
+                .expect("highlights should read")
+                .len(),
+            1
+        );
+        assert_eq!(
+            read_thoughts(&connection, "b1")
+                .expect("thoughts should read")
+                .len(),
+            1
+        );
+        assert!(SyncStateRepository::new(&connection)
+            .get(NOTES_SECTION)
+            .expect("sync state should read")
+            .is_none());
+    }
+
+    #[test]
+    fn stale_task_execution_cannot_commit_source_notes_after_takeover() {
+        let mut connection = rusqlite::Connection::open_in_memory().expect("database should open");
+        initialize_schema(&connection).expect("schema should initialize");
+        let repository = NoteSyncRepository::new(&connection);
+        repository
+            .create_job(&CreateNoteSyncJob {
+                id: "sync-1".to_string(),
+                account_scope: "account-1".to_string(),
+                scope: "book".to_string(),
+                requested_book_id: Some("b1".to_string()),
+                reason: "test".to_string(),
+                confirmed_by_user: true,
+                will_search_after_completion: false,
+                created_at: "100".to_string(),
+                updated_at: "100".to_string(),
+                books: vec![NoteSyncBookSeed {
+                    book_id: "b1".to_string(),
+                    title: Some("第一本".to_string()),
+                }],
+            })
+            .expect("job should create");
+        assert!(repository
+            .claim_execution("sync-1", "execution-old", "101", "401")
+            .expect("old execution should claim"));
+        connection
+            .execute(
+                "UPDATE note_sync_jobs
+                 SET execution_id = 'execution-new', lease_expires_at = '501'
+                 WHERE id = 'sync-1'",
+                [],
+            )
+            .expect("new execution should take over");
+
+        let error = commit_fetched_book_notes_with_execution(
+            &mut connection,
+            "b1",
+            serde_json::json!({"updated": []}),
+            BookmarkListRecord {
+                book: None,
+                chapters: vec![],
+                highlights: vec![HighlightRecord {
+                    bookmark_id: "h-stale".to_string(),
+                    book_id: "b1".to_string(),
+                    chapter_uid: None,
+                    chapter_title: None,
+                    mark_text: "旧 worker 不应写入".to_string(),
+                    create_time: Some(100),
+                    range_text: None,
+                    deep_link: None,
+                    raw_json: "{}".to_string(),
+                }],
+            },
+            vec![],
+            vec![],
+            "200",
+            false,
+            "sync-1",
+            "execution-old",
+        )
+        .expect_err("stale execution should be rejected");
+        assert_eq!(error.code(), "local_storage_error");
+        assert!(read_highlights(&connection, "b1")
+            .expect("highlights should read")
+            .is_empty());
     }
 
     #[test]
@@ -1936,5 +2534,125 @@ mod tests {
             .get(NOTES_SECTION)
             .expect("sync state should be queryable");
         assert!(sync_state.is_none());
+    }
+
+    #[test]
+    fn note_sync_coverage_reports_local_sources_index_state_and_unknown_remote_completeness() {
+        let connection = rusqlite::Connection::open_in_memory().expect("database should open");
+        initialize_schema(&connection).expect("schema should initialize");
+
+        connection
+            .execute(
+                "INSERT INTO notebook_books (
+                    book_id, title, review_count, note_count, bookmark_count,
+                    total_note_count, raw_json, updated_at
+                ) VALUES
+                    ('b1', '第一本', 1, 2, 2, 3, '{}', '90'),
+                    ('b2', '第二本', 0, 1, 1, 2, '{}', '90'),
+                    ('b3', '未同步', 0, 0, 0, 4, '{}', '90')",
+                [],
+            )
+            .expect("books should insert");
+        connection
+            .execute(
+                "INSERT INTO highlights (
+                    bookmark_id, book_id, mark_text, raw_json, updated_at
+                ) VALUES
+                    ('h1', 'b1', '一本划线', '{}', '100'),
+                    ('h2', 'b1', '另一本划线', '{}', '100'),
+                    ('h3', 'b2', '第二本划线', '{}', '100')",
+                [],
+            )
+            .expect("highlights should insert");
+        connection
+            .execute(
+                "INSERT INTO thoughts (
+                    review_id, book_id, content, raw_json, updated_at
+                ) VALUES ('t1', 'b1', '一个想法', '{}', '100')",
+                [],
+            )
+            .expect("thought should insert");
+        connection
+            .execute(
+                "INSERT INTO retrieval_documents (
+                    id, source_type, source_id, book_id, content, normalized_content,
+                    metadata_json, content_hash, source_updated_at, indexed_at
+                ) VALUES
+                    ('note:highlight:h1', 'highlight', 'h1', 'b1', '一本划线', '一本划线', '{}', 'h1', '100', '100'),
+                    ('note:highlight:h2', 'highlight', 'h2', 'b1', '另一本划线', '另一本划线', '{}', 'h2', '100', '100'),
+                    ('note:highlight:h3', 'highlight', 'h3', 'b2', '第二本划线', '第二本划线', '{}', 'h3', '100', '100'),
+                    ('note:thought:t1', 'thought', 't1', 'b1', '一个想法', '一个想法', '{}', 't1', '100', '100'),
+                    ('note:thought:deleted', 'thought', 'deleted', 'b2', '已删除', '已删除', '{}', 'deleted', '100', '100')",
+                [],
+            )
+            .expect("retrieval documents should insert");
+        connection
+            .execute(
+                "UPDATE retrieval_documents SET deleted_at = '101' WHERE id = 'note:thought:deleted'",
+                [],
+            )
+            .expect("deleted document should update");
+        connection
+            .execute(
+                "INSERT INTO retrieval_index_profiles (
+                    id, provider_kind, model_id, dimensions, distance_metric,
+                    normalization_version, chunking_version, content_hash_version,
+                    status, total_document_count, indexed_document_count,
+                    created_at, updated_at, completed_at
+                ) VALUES ('p1', 'openai-compatible', 'embedding-test', 3, 'cosine',
+                    'norm', 'chunk', 'hash', 'ready', 4, 4, '100', '100', '100')",
+                [],
+            )
+            .expect("embedding profile should insert");
+        SyncStateRepository::new(&connection)
+            .mark_success(NOTES_SECTION, "100")
+            .expect("sync state should save");
+
+        let library = read_note_sync_coverage(&connection, NoteSyncCoverageScope::Library)
+            .expect("library coverage should read");
+        assert_eq!(library.known_book_count, 3);
+        assert_eq!(library.synced_book_count, 2);
+        assert_eq!(library.partial_book_count, 2);
+        assert_eq!(library.local_note_count, 4);
+        assert_eq!(library.retrievable_note_count, 4);
+        assert_eq!(library.source_coverage, "partial");
+        assert_eq!(library.remote_completeness, "unknown");
+        assert_eq!(library.index_state.lexical, "ready");
+        assert_eq!(library.index_state.embedding, "ready");
+        assert_eq!(library.index_state.embedding_freshness, "fresh");
+        assert_eq!(library.last_successful_sync_at.as_deref(), Some("100"));
+        assert!(library.coverage_revision.starts_with("cov-"));
+
+        let book =
+            read_note_sync_coverage(&connection, NoteSyncCoverageScope::Book("b1".to_string()))
+                .expect("book coverage should read");
+        assert_eq!(book.known_book_count, 1);
+        assert_eq!(book.synced_book_count, 1);
+        assert_eq!(book.partial_book_count, 0);
+        assert_eq!(book.local_note_count, 3);
+        assert_eq!(book.retrievable_note_count, 3);
+        assert_eq!(book.source_coverage, "localSyncedOnly");
+    }
+
+    #[test]
+    fn note_sync_coverage_supports_unconfigured_embedding_model() {
+        let connection = rusqlite::Connection::open_in_memory().expect("database should open");
+        initialize_schema(&connection).expect("schema should initialize");
+        connection
+            .execute(
+                "INSERT INTO highlights (
+                    bookmark_id, book_id, mark_text, raw_json, updated_at
+                ) VALUES ('h1', 'b1', '本地划线', '{}', '100')",
+                [],
+            )
+            .expect("highlight should insert");
+        let coverage =
+            read_note_sync_coverage(&connection, NoteSyncCoverageScope::Book("b1".to_string()))
+                .expect("coverage should read without embedding profile");
+
+        assert_eq!(coverage.local_note_count, 1);
+        assert_eq!(coverage.retrievable_note_count, 0);
+        assert_eq!(coverage.index_state.embedding, "notConfigured");
+        assert_eq!(coverage.index_state.embedding_freshness, "unknown");
     }
 }

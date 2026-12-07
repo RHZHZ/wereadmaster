@@ -371,7 +371,7 @@ export function BookNotesPage({
         {backLabel}
       </button>
 
-      <section className="book-notes-header">
+      <header className="book-notes-header">
         <div className="cover-frame notebook-cover">
           {displayBook?.cover ? (
             <img src={displayBook.cover} alt="" />
@@ -380,68 +380,48 @@ export function BookNotesPage({
           )}
         </div>
         <div>
-          <p className="section-kicker">单本笔记</p>
           <h3>{displayBook?.title || notes?.bookId || targetBookId}</h3>
-          <p>
-            {displayBook?.author
-              ? `${displayBook.author} · 可导出到已配置目标，也可手动整理成复盘。`
-              : "划线和想法会按章节分组展示，可导出到已配置目标，也可手动整理成复盘。"}
-          </p>
-          <div className="book-notes-actions">
-            <button
-              className="secondary-action"
-              type="button"
-              onClick={() => setIsAssetExportOpen(true)}
-              disabled={isLoading || !notes}
-            >
-              <Download aria-hidden="true" size={18} />
-              导出笔记
-            </button>
-            <button
-              className="sync-button"
-              type="button"
-              onClick={() => void loadNotes(targetBookId)}
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <RefreshCw aria-hidden="true" size={18} />
-              )}
-              {isLoading ? "刷新中" : "刷新"}
-            </button>
-            <button
-              className="sync-button"
-              type="button"
-              onClick={() => notes && onOpenAiSummary(targetBookId, notes)}
-              disabled={!notes || isLoading}
-            >
-              <Sparkles aria-hidden="true" size={18} />
-              {TERMS.bookReview}
-            </button>
-          </div>
+          {displayBook?.author ? <p>{displayBook.author}</p> : null}
         </div>
-      </section>
-
-      {notes ? (
-        <section className="shelf-summary-row book-notes-summary-row" aria-label="单本笔记统计">
-          <SummaryPill label="划线" value={notes.highlights.length} />
-          <SummaryPill label="想法/点评" value={notes.thoughts.length} />
-          <SummaryPill label="书签" value={notes.bookmarkCount} />
-          <SummaryPill label="可导出" value={notes.exportableCount} />
-          <SummaryPill label="章节分组" value={notes.chapterGroups.length} />
-        </section>
-      ) : null}
-
-      {notesReviewStatus ? <BookNotesReviewStatusCard status={notesReviewStatus} /> : null}
+        <div className="book-notes-actions" role="group" aria-label="单本笔记操作">
+          <button
+            className="secondary-action"
+            type="button"
+            onClick={() => setIsAssetExportOpen(true)}
+            disabled={isLoading || !notes}
+          >
+            <Download aria-hidden="true" size={18} />
+            导出笔记
+          </button>
+          <button
+            className="sync-button"
+            type="button"
+            onClick={() => void loadNotes(targetBookId)}
+            disabled={isLoading}
+          >
+            {isLoading ? (
+              <Loader2 aria-hidden="true" size={18} className="spin" />
+            ) : (
+              <RefreshCw aria-hidden="true" size={18} />
+            )}
+            {isLoading ? "刷新中" : "刷新"}
+          </button>
+          <button
+            className="sync-button book-notes-review-action"
+            type="button"
+            onClick={() => notes && onOpenAiSummary(targetBookId, notes)}
+            disabled={!notes || isLoading}
+          >
+            <Sparkles aria-hidden="true" size={18} />
+            {TERMS.bookReview}
+          </button>
+        </div>
+      </header>
 
       {notes && !isLoading ? (
         <section className="book-notes-view-panel" aria-label="单本笔记视图">
           <div className="book-notes-view-row">
-            <div>
-              <p className="section-kicker">浏览方式</p>
-              <h3>{viewMode === "cards" ? "卡片视图" : "章节视图"}</h3>
-            </div>
+            <h3>{viewMode === "cards" ? "卡片视图" : "章节视图"}</h3>
             <div className="segmented-control" role="tablist" aria-label="笔记视图切换">
               <button
                 type="button"
@@ -505,7 +485,7 @@ export function BookNotesPage({
                 ))}
               </div>
 
-          <div className="book-notes-card-actions" aria-label="当前组操作">
+              <div className="book-notes-card-actions" role="group" aria-label="当前组操作">
                 <button
                   className="sync-button"
                   type="button"
@@ -553,13 +533,6 @@ export function BookNotesPage({
             </p>
           ) : null}
         </section>
-      ) : null}
-
-      {notes ? (
-        <div className="status-message status-message--neutral">
-          <AlertCircle aria-hidden="true" size={18} />
-          <span>{notes.bookmarkContentNotice}</span>
-        </div>
       ) : null}
 
       {shareError ? (
@@ -615,6 +588,20 @@ export function BookNotesPage({
           sharingCardId={sharingCardId}
           isGroupSharing={isSharingGroup}
         />
+      ) : null}
+
+      {notes ? (
+        <section className="book-notes-details" aria-label="笔记统计与复盘信息">
+          <section className="book-notes-summary-row" aria-label="单本笔记统计">
+            <SummaryPill label="划线" value={notes.highlights.length} />
+            <SummaryPill label="想法/点评" value={notes.thoughts.length} />
+            <SummaryPill label="书签" value={notes.bookmarkCount} />
+            <SummaryPill label="可导出" value={notes.exportableCount} />
+            <SummaryPill label="章节分组" value={notes.chapterGroups.length} />
+          </section>
+          <p className="book-notes-bookmark-note">{notes.bookmarkContentNotice}</p>
+          {notesReviewStatus ? <BookNotesReviewStatusCard status={notesReviewStatus} /> : null}
+        </section>
       ) : null}
 
       <AssetExportDialog

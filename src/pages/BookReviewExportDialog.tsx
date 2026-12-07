@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useRef, useState } from "react";
+import { useDeferredValue, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -10,6 +10,7 @@ import {
   Search,
   X
 } from "lucide-react";
+import { AppDialog } from "../components/AppDialog";
 import { ExportFailurePanel } from "../components/ExportFailurePanel";
 import { ExportTargetSelection } from "../components/export/ExportTargetSelection";
 import {
@@ -41,9 +42,17 @@ import type {
   ExternalExportTarget,
   SettingsState
 } from "../lib/types";
+import "./book-review-export-dialog.css";
 
 const DEFAULT_TARGETS: ExternalExportTarget[] = ["markdown"];
 type BookReviewExportStep = "select" | "settings" | "result";
+const PHASE_TITLES = {
+  select: "批量导出书籍复盘",
+  settings: "目标与内容",
+  running: "正在导出",
+  result: "导出结果",
+  retrying: "正在重试"
+};
 
 type BookReviewExportDialogProps = {
   items: BookAiSummaryListItem[];
@@ -88,8 +97,10 @@ export function BookReviewExportDialog({
   const [isExporting, setIsExporting] = useState(false);
   const [commandError, setCommandError] = useState<string>();
   const [result, setResult] = useState<BookNotesSummariesTargetExportResponse>();
+  const phase = isExporting ? (step === "result" ? "retrying" : "running") : step;
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const previousPhaseRef = useRef(phase);
   const lastRequestRef = useRef<BookNotesSummariesTargetExportRequest>();
 
   const filteredItems = filterBookAiSummaryItems(items, deferredQuery);
@@ -120,27 +131,22 @@ export function BookReviewExportDialog({
     ? runningRequest.items.reduce((count, item) => count + item.targets.length, 0)
     : selectedCount * selectedTargets.length;
 
-  useEffect(() => {
-    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    window.requestAnimationFrame(() => headingRef.current?.focus());
-    return () => returnFocusRef.current?.focus();
-  }, []);
+  useLayoutEffect(() => {
+    if (previousPhaseRef.current === phase) {
+      return;
+    }
+    previousPhaseRef.current = phase;
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+    headingRef.current?.focus({ preventScroll: true });
+  }, [phase]);
 
   useEffect(() => {
     if (platformMode === "native") {
       void loadSettings();
     }
   }, [platformMode]);
-
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !isExporting) {
-        onClose();
-      }
-    }
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isExporting, onClose]);
 
   useEffect(() => {
     setSelectedBookIds((current) => {
@@ -248,19 +254,20 @@ export function BookReviewExportDialog({
   }
 
   return (
-    <div className="book-review-export-backdrop" role="presentation" onMouseDown={handleClose}>
-      <section
-        className="book-review-export-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label="导出书籍复盘"
-        aria-busy={isExporting}
-        onMouseDown={(event) => event.stopPropagation()}
-      >
+    <AppDialog
+      open
+      className="book-review-export-dialog"
+      backdropClassName="book-review-export-backdrop"
+      ariaLabel="导出书籍复盘"
+      initialFocusRef={headingRef}
+      onClose={handleClose}
+      disableEscape={isExporting}
+      disableBackdropClose={isExporting}
+    >
         <div className="book-review-export-heading">
           <div>
             <p className="section-kicker">书籍复盘导出</p>
-            <h3 ref={headingRef} tabIndex={-1}>批量导出书籍复盘</h3>
+            <h3 key={phase} ref={headingRef} tabIndex={0}>{PHASE_TITLES[phase]}</h3>
             <p>{exportBoundary.summary}</p>
           </div>
           <button
@@ -287,7 +294,14 @@ export function BookReviewExportDialog({
           <SummaryPill label="当前筛选" value={filteredItems.length} />
         </section>
 
-        <div className={`book-review-export-body is-${step}`}>
+        <div
+          className={`book-review-export-body is-${step}`}
+          ref={bodyRef}
+          role="region"
+          aria-label="当前步骤内容"
+          aria-busy={phase === "retrying"}
+          tabIndex={0}
+        >
           {step === "select" ? (
             <>
               <div className="book-review-export-toolbar">
@@ -419,19 +433,22 @@ export function BookReviewExportDialog({
           {step === "result" ? (
             <>
               <button className="text-button" type="button" onClick={() => setStep("settings")} disabled={isExporting}>返回设置</button>
-              {commandError ? (
+              {isExporting ? (
+                <button className="secondary-action" type="button" disabled>
+                  <Loader2 aria-hidden="true" size={16} className="spin" />重试中
+                </button>
+              ) : commandError ? (
                 <button
                   className="secondary-action"
                   type="button"
                   onClick={handleRetryRequest}
-                  disabled={isExporting || !lastRequestRef.current}
+                  disabled={!lastRequestRef.current}
                 >
                   <RefreshCw aria-hidden="true" size={16} />重试请求
                 </button>
               ) : retryRequest ? (
-                <button className="secondary-action" type="button" onClick={handleRetryFailed} disabled={isExporting}>
-                  {isExporting ? <Loader2 aria-hidden="true" size={16} className="spin" /> : <RefreshCw aria-hidden="true" size={16} />}
-                  {isExporting ? "重试中" : "重试失败项"}
+                <button className="secondary-action" type="button" onClick={handleRetryFailed}>
+                  <RefreshCw aria-hidden="true" size={16} />重试失败项
                 </button>
               ) : (
                 <button className="secondary-action" type="button" onClick={handleClose}>完成</button>
@@ -439,8 +456,7 @@ export function BookReviewExportDialog({
             </>
           ) : null}
         </div>
-      </section>
-    </div>
+    </AppDialog>
   );
 }
 
@@ -491,7 +507,11 @@ function ExportContentOption({ checked, onChange, title, detail }: { checked: bo
 }
 
 function BookReviewExportStepItem({ index, label, isActive, isDone }: { index: number; label: string; isActive: boolean; isDone: boolean }) {
-  return <li className={`${isActive ? "is-active" : ""}${isDone ? " is-done" : ""}`}><span>{index}</span><strong>{label}</strong></li>;
+  return (
+    <li className={`${isActive ? "is-active" : ""}${isDone ? " is-done" : ""}`} aria-current={isActive ? "step" : undefined}>
+      <span>{index}</span><strong>{label}</strong>
+    </li>
+  );
 }
 
 function SummaryPill({ label, value }: { label: string; value: number | string }) {

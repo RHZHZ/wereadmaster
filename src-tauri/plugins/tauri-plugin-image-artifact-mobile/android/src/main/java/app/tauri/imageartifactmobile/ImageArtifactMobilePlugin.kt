@@ -17,7 +17,41 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.Locale
+import java.util.UUID
+
+internal fun writeTempShareImage(cacheDir: File, fileName: String, pngBytes: ByteArray): File {
+  val root = File(cacheDir, "image-artifacts")
+  if (!root.mkdirs() && !root.isDirectory) {
+    throw IOException("无法创建分享缓存目录。")
+  }
+
+  val dir = File(root, UUID.randomUUID().toString())
+  if (!dir.mkdir()) {
+    throw IOException("无法创建本次分享缓存目录。")
+  }
+
+  val file = File(dir, fileName)
+  try {
+    FileOutputStream(file).use { output ->
+      output.write(pngBytes)
+    }
+    return file
+  } catch (ex: Exception) {
+    try {
+      if (file.exists() && !file.delete()) {
+        throw IOException("无法清理未完成的分享图片。")
+      }
+      if (!dir.delete()) {
+        throw IOException("无法清理未完成的分享缓存目录。")
+      }
+    } catch (cleanupEx: Exception) {
+      ex.addSuppressed(cleanupEx)
+    }
+    throw ex
+  }
+}
 
 @InvokeArg
 class ImageArtifactPayload {
@@ -69,9 +103,15 @@ class ImageArtifactMobilePlugin(private val activity: Activity) : Plugin(activit
 
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
-        resolver.update(imageUri, values, null, null)
+        if (resolver.update(imageUri, values, null, null) != 1) {
+          throw IllegalStateException("无法完成相册图片保存。")
+        }
       } catch (ex: Exception) {
-        resolver.delete(imageUri, null, null)
+        try {
+          resolver.delete(imageUri, null, null)
+        } catch (cleanupEx: Exception) {
+          ex.addSuppressed(cleanupEx)
+        }
         throw ex
       }
 
@@ -87,11 +127,13 @@ class ImageArtifactMobilePlugin(private val activity: Activity) : Plugin(activit
 
   @Command
   fun shareImage(invoke: Invoke) {
+    var unfinishedImage: File? = null
     try {
       val args = invoke.parseArgs(ImageArtifactPayload::class.java)
       val fileName = normalizePngFileName(args.fileName)
       val pngBytes = decodePng(args.pngDataUrl)
-      val imageFile = writeTempShareImage(fileName, pngBytes)
+      val imageFile = writeTempShareImage(activity.cacheDir, fileName, pngBytes)
+      unfinishedImage = imageFile
       val imageUri = FileProvider.getUriForFile(
         activity,
         "${activity.packageName}.fileprovider",
@@ -106,9 +148,22 @@ class ImageArtifactMobilePlugin(private val activity: Activity) : Plugin(activit
       }
       val chooser = Intent.createChooser(sendIntent, fileName)
       activity.startActivity(chooser)
+      unfinishedImage = null
 
       invoke.resolve(deliveryResult(fileName, "shareSheet"))
     } catch (ex: Exception) {
+      unfinishedImage?.let { file ->
+        try {
+          if (file.exists() && !file.delete()) {
+            throw IOException("无法清理未完成的分享图片。")
+          }
+          if (file.parentFile?.delete() != true) {
+            throw IOException("无法清理未完成的分享缓存目录。")
+          }
+        } catch (cleanupEx: Exception) {
+          ex.addSuppressed(cleanupEx)
+        }
+      }
       invoke.reject(
         ex.message ?: "打开系统分享失败。",
         "image_artifact_share_failed",
@@ -126,19 +181,6 @@ class ImageArtifactMobilePlugin(private val activity: Activity) : Plugin(activit
     result.put("source", source)
     result.put("cancelled", false)
     return result
-  }
-
-  private fun writeTempShareImage(fileName: String, pngBytes: ByteArray): File {
-    val dir = File(activity.cacheDir, "image-artifacts")
-    if (!dir.exists()) {
-      dir.mkdirs()
-    }
-
-    val file = File(dir, fileName)
-    FileOutputStream(file).use { output ->
-      output.write(pngBytes)
-    }
-    return file
   }
 
   private fun decodePng(pngDataUrl: String): ByteArray {

@@ -1,13 +1,16 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent,
   type ReactNode
 } from "react";
 import { CalendarDays, Download, Loader2, RefreshCw, Share2, X } from "lucide-react";
+import { AppDialog } from "../../../components/AppDialog";
 import type { ReadingStatsMode } from "../../../lib/types";
 import {
   formatReadingStatsPeriodAnchor,
@@ -23,6 +26,7 @@ import {
   type ReadingStatsJumpWeekOption
 } from "../../../pages/reading-stats-period-options";
 import type { LifetimeReadingReportData } from "../lifetime-reading-report";
+import { MONTHLY_REPORT_STORY_PAGES } from "../monthly-report-poster";
 import {
   buildReportGenerationPeriodSelection,
   resolveEnabledReportMonth,
@@ -45,6 +49,11 @@ const POSTER_PREVIEW_WIDTH = 720;
 const POSTER_PREVIEW_HEIGHT = 960;
 const WIDE_PREVIEW_WIDTH = 1120;
 const WIDE_PREVIEW_HEIGHT = 630;
+const previewOptions = [
+  { mode: "poster", label: "竖版海报" },
+  { mode: "cards", label: "轮播报告" },
+  { mode: "wide", label: "16:9 报告" }
+] as const;
 
 const reportPeriodOptions: Array<{ mode: ReadingStatsMode; label: string; description: string }> = [
   { mode: "weekly", label: "周报", description: "短周期节奏回看" },
@@ -96,9 +105,10 @@ export function ReportGenerationWizardDialog({
   const [previewMode, setPreviewMode] = useState<ReportGenerationPreviewMode>("poster");
   const [draftPeriod, setDraftPeriod] = useState<ReadingStatsPeriod>(reportPeriod);
   const previewShellRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const dialogId = useId();
   const hasInitializedOpenDialogRef = useRef(false);
-  const [posterScale, setPosterScale] = useState(1);
-  const [wideScale, setWideScale] = useState(1);
+  const [previewScale, setPreviewScale] = useState(1);
   const [storyPageIndex, setStoryPageIndex] = useState(0);
   const imageArtifactCapabilities = useImageArtifactCapabilities();
   const activeReportMode = draftPeriod.mode;
@@ -125,15 +135,21 @@ export function ReportGenerationWizardDialog({
     (isLifetimeReportMode ? Boolean(lifetimeData) : Boolean(data)) &&
     !isDataLoading &&
     !reportUnavailableReason;
+  const isCloseLocked = isDownloading || isSyncingReportPeriod;
+  const busyMessage = isDownloading ? "正在生成图片" : isSyncingReportPeriod ? "正在同步报告数据" : "";
   const canDownload =
     canPreview &&
-    !isDownloading &&
+    !isCloseLocked &&
     (!isLifetimeReportMode || Boolean(onDownloadLifetime));
-  const canSyncReportPeriod = !isDataLoading && !syncReportDisabled && !isSyncingReportPeriod;
+  const canSyncReportPeriod = !isDataLoading && !syncReportDisabled && !isCloseLocked;
   const activeReportOption = reportPeriodOptions.find((option) => option.mode === activeReportMode);
   const isTypeStep = dialogStep === "type";
   const isTimeStep = dialogStep === "time";
   const isPreviewStep = dialogStep === "preview";
+  const activePreviewMode = isLifetimeReportMode ? "wide" : previewMode;
+  const hasScaledPreview = activePreviewMode !== "cards";
+  const previewWidth = activePreviewMode === "wide" ? WIDE_PREVIEW_WIDTH : POSTER_PREVIEW_WIDTH;
+  const previewHeight = activePreviewMode === "wide" ? WIDE_PREVIEW_HEIGHT : POSTER_PREVIEW_HEIGHT;
   const previewPrimaryVerb = imageArtifactCapabilities.canSaveToAlbum
     ? "保存"
     : imageArtifactCapabilities.canExportFile
@@ -144,7 +160,38 @@ export function ReportGenerationWizardDialog({
     canPreview &&
     imageArtifactCapabilities.canShareImage &&
     (isLifetimeReportMode ? Boolean(onShareLifetime) : Boolean(onShare));
-  const canSharePreview = shouldShowShareButton && !isDownloading;
+  const canSharePreview = shouldShowShareButton && !isCloseLocked;
+
+  useBrowserLayoutEffect(() => {
+    if (!open || !isPreviewStep || !hasInitializedOpenDialogRef.current) {
+      return;
+    }
+
+    const closeButton = closeButtonRef.current;
+    const active = document.activeElement;
+    if (
+      active === document.body ||
+      (active instanceof HTMLButtonElement && active.disabled && closeButton?.closest('[role="dialog"]')?.contains(active))
+    ) {
+      closeButton?.focus({ preventScroll: true });
+    }
+  }, [canPreview, isCloseLocked, isPreviewStep, open, shouldShowShareButton]);
+
+  useBrowserLayoutEffect(() => {
+    if (!open || !isCloseLocked) {
+      return;
+    }
+
+    const backdrop = closeButtonRef.current?.closest(".reading-route-dialog-backdrop");
+    // 忙态点蒙层不关闭，也不能让默认的鼠标行为把焦点移出弹窗。
+    const preserveFocus = (event: Event) => {
+      if (event.target === backdrop) {
+        event.preventDefault();
+      }
+    };
+    backdrop?.addEventListener("mousedown", preserveFocus);
+    return () => backdrop?.removeEventListener("mousedown", preserveFocus);
+  }, [isCloseLocked, open]);
 
   useEffect(() => {
     if (!open) {
@@ -158,6 +205,7 @@ export function ReportGenerationWizardDialog({
 
     hasInitializedOpenDialogRef.current = true;
     setDialogStep("type");
+    setPreviewMode("poster");
     setDraftPeriod(reportPeriod);
     setSelectedYear(reportPeriodSelection.year);
     setSelectedMonth(reportPeriodSelection.month);
@@ -196,33 +244,22 @@ export function ReportGenerationWizardDialog({
   ]);
 
   useBrowserLayoutEffect(() => {
-    if (!open || previewMode !== "poster" || isLifetimeReportMode) {
-      setPosterScale(1);
-      return undefined;
-    }
-
-    if (!isPreviewStep) {
-      setPosterScale(1);
-      return undefined;
-    }
-
     const shell = previewShellRef.current;
-    if (!shell) {
-      return undefined;
+    if (!open || !isPreviewStep || !canPreview || !hasScaledPreview || !shell) {
+      return;
     }
 
     const updateScale = () => {
       const styles = window.getComputedStyle(shell);
-      const verticalPadding = Number.parseFloat(styles.paddingTop) + Number.parseFloat(styles.paddingBottom);
-      const availableHeight = Math.max(0, shell.clientHeight - verticalPadding);
-      const widthFitScale = shell.clientWidth / POSTER_PREVIEW_WIDTH;
-      const heightFitScale = availableHeight / POSTER_PREVIEW_HEIGHT;
-      const nextScale = Math.min(0.86, widthFitScale, heightFitScale);
-      setPosterScale(Math.max(0.28, Number(nextScale.toFixed(3))));
+      const availableWidth = shell.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+      const availableHeight = shell.clientHeight - parseFloat(styles.paddingTop) - parseFloat(styles.paddingBottom);
+      const widthFit = availableWidth / previewWidth;
+      const heightFit = availableHeight / previewHeight;
+      const minimumHeightScale = (activePreviewMode === "poster" ? 240 : 135) / previewHeight;
+      setPreviewScale(Math.max(0, Math.min(1, widthFit, Math.max(minimumHeightScale, heightFit))));
     };
 
     updateScale();
-
     if (typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", updateScale);
       return () => window.removeEventListener("resize", updateScale);
@@ -230,108 +267,61 @@ export function ReportGenerationWizardDialog({
 
     const observer = new ResizeObserver(updateScale);
     observer.observe(shell);
-    window.addEventListener("resize", updateScale);
+    return () => observer.disconnect();
+  }, [activePreviewMode, canPreview, hasScaledPreview, isPreviewStep, open, previewHeight, previewWidth]);
 
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", updateScale);
-    };
-  }, [isLifetimeReportMode, isPreviewStep, open, previewMode]);
-
-  useBrowserLayoutEffect(() => {
-    if (!open || !isPreviewStep || (!isLifetimeReportMode && previewMode !== "wide")) {
-      setWideScale(1);
-      return undefined;
-    }
-
-    const shell = previewShellRef.current;
-    if (!shell) {
-      return undefined;
-    }
-
-    const updateScale = () => {
-      const styles = window.getComputedStyle(shell);
-      const horizontalPadding = Number.parseFloat(styles.paddingLeft) + Number.parseFloat(styles.paddingRight);
-      const verticalPadding = Number.parseFloat(styles.paddingTop) + Number.parseFloat(styles.paddingBottom);
-      const availableWidth = Math.max(0, shell.clientWidth - horizontalPadding);
-      const availableHeight = Math.max(0, shell.clientHeight - verticalPadding);
-      const widthFitScale = availableWidth / WIDE_PREVIEW_WIDTH;
-      const heightFitScale = availableHeight / WIDE_PREVIEW_HEIGHT;
-      const nextScale = Math.min(1, widthFitScale, heightFitScale);
-      setWideScale(Math.max(0.24, Number(nextScale.toFixed(3))));
-    };
-
-    updateScale();
-
-    if (typeof ResizeObserver === "undefined") {
-      window.addEventListener("resize", updateScale);
-      return () => window.removeEventListener("resize", updateScale);
-    }
-
-    const observer = new ResizeObserver(updateScale);
-    observer.observe(shell);
-    window.addEventListener("resize", updateScale);
-
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", updateScale);
-    };
-  }, [isLifetimeReportMode, isPreviewStep, open, previewMode]);
-
-  const posterPreviewStyle =
-    previewMode === "poster" && !isLifetimeReportMode
-      ? ({
-          "--monthly-report-poster-preview-scale": posterScale,
-          "--monthly-report-poster-preview-width": `${POSTER_PREVIEW_WIDTH * posterScale}px`,
-          "--monthly-report-poster-preview-height": `${POSTER_PREVIEW_HEIGHT * posterScale}px`
-        } as CSSProperties)
-      : undefined;
-  const widePreviewStyle =
-    isPreviewStep && (isLifetimeReportMode || previewMode === "wide")
-      ? ({
-          "--monthly-report-wide-preview-scale": wideScale,
-          "--monthly-report-wide-preview-width": `${WIDE_PREVIEW_WIDTH * wideScale}px`,
-          "--monthly-report-wide-preview-height": `${WIDE_PREVIEW_HEIGHT * wideScale}px`
-        } as CSSProperties)
-      : undefined;
-  const previewShellStyle = posterPreviewStyle ?? widePreviewStyle;
+  const previewShellStyle = hasScaledPreview
+    ? ({
+        "--report-preview-scale": previewScale,
+        "--report-preview-width": `${previewWidth * previewScale}px`,
+        "--report-preview-height": `${previewHeight * previewScale}px`
+      } as CSSProperties)
+    : undefined;
 
   if (!open) {
     return null;
   }
 
   return (
-    <div className="reading-route-dialog-backdrop" role="presentation" onMouseDown={onClose}>
-      <section
-        className={`reading-route-dialog monthly-report-poster-dialog is-${dialogStep}-step`}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="monthly-report-poster-dialog-title"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <button className="dialog-close" type="button" onClick={onClose} aria-label="关闭阅读报告预览">
-          <X aria-hidden="true" size={18} />
-        </button>
-
-        <div className="reading-route-dialog-heading">
+    <AppDialog
+      open={open}
+      onClose={handleClose}
+      className={`reading-route-dialog monthly-report-poster-dialog report-generation-wizard-dialog is-${dialogStep}-step${isPreviewStep ? ` is-${activePreviewMode}-preview` : ""}${isPreviewStep && isLifetimeReportMode ? " is-lifetime-preview" : ""}`}
+      backdropClassName="reading-route-dialog-backdrop"
+      labelledBy={`${dialogId}-title`}
+      initialFocusRef={closeButtonRef}
+      disableBackdropClose={isCloseLocked}
+    >
+        <header className="reading-route-dialog-heading monthly-report-dialog-heading">
           <div>
-            <p className="section-kicker">社交分享预览</p>
-            <h3 id="monthly-report-poster-dialog-title">阅读报告生成</h3>
-            <p>
-              {isTypeStep
-                ? "第一步先选择报告类型，周报、月报、年报和总计复盘会进入各自独立流程。"
-                : isTimeStep
-                  ? `第二步${isLifetimeReportMode ? "确认全部历史范围" : `选择${activeReportOption?.label ?? "报告"}时间`}；确认后再生成预览。`
-                : "第三步检查预览效果，再选择竖版、轮播或横版导出。"}
-            </p>
+            <h3 id={`${dialogId}-title`}>阅读报告生成</h3>
+            {isPreviewStep ? (
+              <p className="monthly-report-preview-context">
+                {isLifetimeReportMode
+                  ? "全部历史 · 16:9 横版报告"
+                  : `${activeReportOption?.label ?? "报告"} · ${formatReadingStatsPeriodAnchor(draftPeriod)}`}
+              </p>
+            ) : null}
           </div>
-        </div>
+          <button
+            ref={closeButtonRef}
+            className="dialog-close monthly-report-dialog-close"
+            type="button"
+            aria-label="关闭阅读报告预览"
+            aria-disabled={isCloseLocked || undefined}
+            onClick={handleClose}
+          >
+            <X aria-hidden="true" size={18} />
+          </button>
+        </header>
 
-        <div className="monthly-report-step-indicator" aria-label="阅读报告生成步骤">
-          <span className={isTypeStep ? "is-active" : ""}>1 选择类型</span>
-          <span className={isTimeStep ? "is-active" : ""}>2 选择时间 / 范围</span>
-          <span className={isPreviewStep ? "is-active" : ""}>3 生成预览</span>
-        </div>
+        {!isPreviewStep ? (
+          <div className="monthly-report-step-indicator" aria-label="阅读报告生成步骤">
+            <span className={isTypeStep ? "is-active" : ""} aria-current={isTypeStep ? "step" : undefined}>1 选择类型</span>
+            <span className={isTimeStep ? "is-active" : ""} aria-current={isTimeStep ? "step" : undefined}>2 选择时间 / 范围</span>
+            <span>3 生成预览</span>
+          </div>
+        ) : null}
 
         {isTypeStep ? (
           <section className="monthly-report-kind-selector" aria-label="报告类型选择">
@@ -472,46 +462,27 @@ export function ReportGenerationWizardDialog({
         </div>
         ) : null}
 
-        {isPreviewStep ? (
-        <div className="monthly-report-dialog-toolbar is-preview-step">
-          {isLifetimeReportMode ? (
-            <div className="monthly-report-preview-tabs" role="tablist" aria-label="全部历史报告预览类型">
-              <button className="is-active" type="button" role="tab" aria-selected="true" disabled>
-                16:9 横版报告
-              </button>
-            </div>
-          ) : (
+        {isPreviewStep && !isLifetimeReportMode ? (
+          <div className="monthly-report-dialog-toolbar is-preview-step">
             <div className="monthly-report-preview-tabs" role="tablist" aria-label="阅读报告预览类型">
-              <button
-                className={previewMode === "poster" ? "is-active" : ""}
-                type="button"
-                role="tab"
-                aria-selected={previewMode === "poster"}
-                onClick={() => setPreviewMode("poster")}
-              >
-                竖版海报
-              </button>
-              <button
-                className={previewMode === "cards" ? "is-active" : ""}
-                type="button"
-                role="tab"
-                aria-selected={previewMode === "cards"}
-                onClick={() => setPreviewMode("cards")}
-              >
-                轮播报告
-              </button>
-              <button
-                className={previewMode === "wide" ? "is-active" : ""}
-                type="button"
-                role="tab"
-                aria-selected={previewMode === "wide"}
-                onClick={() => setPreviewMode("wide")}
-              >
-                16:9 报告
-              </button>
+              {previewOptions.map(({ mode, label }, index) => (
+                <button
+                  key={mode}
+                  id={`${dialogId}-${mode}-tab`}
+                  className={previewMode === mode ? "is-active" : ""}
+                  type="button"
+                  role="tab"
+                  aria-selected={previewMode === mode}
+                  aria-controls={`${dialogId}-preview`}
+                  tabIndex={previewMode === mode ? 0 : -1}
+                  onClick={() => setPreviewMode(mode)}
+                  onKeyDown={(event) => handlePreviewTabKeyDown(event, index)}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
-          )}
-        </div>
+          </div>
         ) : null}
 
         {isPreviewStep ? (
@@ -522,7 +493,12 @@ export function ReportGenerationWizardDialog({
                 ? "monthly-report-poster-preview-shell is-wide lifetime-reading-report-preview-shell"
                 : `monthly-report-poster-preview-shell is-${previewMode}`
             }
+            id={`${dialogId}-preview`}
             style={previewShellStyle}
+            tabIndex={0}
+            role={isLifetimeReportMode ? "region" : "tabpanel"}
+            aria-label={isLifetimeReportMode ? "报告图片预览" : undefined}
+            aria-labelledby={isLifetimeReportMode ? undefined : `${dialogId}-${previewMode}-tab`}
             aria-busy={isDataLoading}
           >
             {!canPreview ? (
@@ -575,11 +551,12 @@ export function ReportGenerationWizardDialog({
         ) : null}
 
         <div className="reading-route-dialog-footer monthly-report-poster-dialog-actions">
-          <button className="sync-button" type="button" onClick={onClose}>
-            {isPreviewStep ? "关闭预览" : "关闭"}
-          </button>
+          <span className="monthly-report-delivery-status" role="status">
+            {busyMessage ? <Loader2 aria-hidden="true" size={16} className="spin" /> : null}
+            {busyMessage}
+          </span>
           {isTypeStep ? (
-            <button className="secondary-action" type="button" onClick={() => setDialogStep("time")}>
+            <button className="secondary-action" type="button" onClick={() => goToStep("time")}>
               <CalendarDays aria-hidden="true" size={18} />
               {isLifetimeReportMode
                 ? "下一步：确认长期范围"
@@ -587,7 +564,7 @@ export function ReportGenerationWizardDialog({
             </button>
           ) : isTimeStep ? (
             <>
-              <button className="sync-button" type="button" onClick={() => setDialogStep("type")}>
+              <button className="sync-button" type="button" onClick={() => goToStep("type")}>
                 重新选择类型
               </button>
               <button
@@ -601,18 +578,14 @@ export function ReportGenerationWizardDialog({
             </>
           ) : null}
           {isPreviewStep ? (
-            <button className="sync-button" type="button" onClick={() => setDialogStep("time")}>
+            <button className="sync-button" type="button" onClick={() => goToStep("time")} disabled={isCloseLocked}>
               {isLifetimeReportMode ? "重新确认范围" : "重新选择时间"}
             </button>
           ) : null}
           {shouldShowShareButton ? (
-            <button className="secondary-action" type="button" onClick={handleShareReport} disabled={!canSharePreview}>
-              {isDownloading ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <Share2 aria-hidden="true" size={18} />
-              )}
-              {isDownloading ? "生成中" : isCardsMode ? "分享当前页" : "分享"}
+            <button className={isCardsMode ? "sync-button" : "secondary-action"} type="button" onClick={handleShareReport} disabled={!canSharePreview}>
+              {isCardsMode ? null : <Share2 aria-hidden="true" size={18} />}
+              {isCardsMode ? "分享当前页" : "分享"}
             </button>
           ) : null}
           {isPreviewStep && !canPreview ? (
@@ -622,12 +595,8 @@ export function ReportGenerationWizardDialog({
               onClick={onSyncReportPeriod}
               disabled={!canSyncReportPeriod}
             >
-              {isSyncingReportPeriod ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <RefreshCw aria-hidden="true" size={18} />
-              )}
-              {isSyncingReportPeriod ? "同步中" : isLifetimeReportMode ? "同步总计统计" : "同步目标周期"}
+              <RefreshCw aria-hidden="true" size={18} />
+              {isLifetimeReportMode ? "同步总计统计" : "同步目标周期"}
             </button>
           ) : isPreviewStep && isLifetimeReportMode ? (
             <button
@@ -636,27 +605,18 @@ export function ReportGenerationWizardDialog({
               onClick={onDownloadLifetime}
               disabled={!canDownload}
             >
-              {isDownloading ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <Download aria-hidden="true" size={18} />
-              )}
-              {isDownloading ? "生成中" : `${previewPrimaryVerb}横版 PNG`}
+              <Download aria-hidden="true" size={18} />
+              {`${previewPrimaryVerb}横版 PNG`}
             </button>
           ) : isPreviewStep && isCardsMode ? (
             <>
               <button
-                className="secondary-action"
+                className="sync-button"
                 type="button"
                 onClick={() => onDownload("cards-current", storyPageIndex)}
                 disabled={!canDownload}
               >
-                {isDownloading ? (
-                  <Loader2 aria-hidden="true" size={18} className="spin" />
-                ) : (
-                  <Download aria-hidden="true" size={18} />
-                )}
-                {isDownloading ? "生成中" : `${previewPrimaryVerb}当前页`}
+                {`${previewPrimaryVerb}当前页`}
               </button>
               <button
                 className="secondary-action"
@@ -664,12 +624,7 @@ export function ReportGenerationWizardDialog({
                 onClick={() => onDownload("cards-all")}
                 disabled={!canDownload}
               >
-                {isDownloading ? (
-                  <Loader2 aria-hidden="true" size={18} className="spin" />
-                ) : (
-                  <Download aria-hidden="true" size={18} />
-                )}
-                {isDownloading ? "生成中" : `${previewPrimaryVerb}全部页`}
+                {`${previewPrimaryVerb}全部 ${MONTHLY_REPORT_STORY_PAGES.length} 张 PNG`}
               </button>
             </>
           ) : isPreviewStep ? (
@@ -679,22 +634,40 @@ export function ReportGenerationWizardDialog({
               onClick={() => onDownload(previewMode === "wide" ? "wide" : "poster")}
               disabled={!canDownload}
             >
-              {isDownloading ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <Download aria-hidden="true" size={18} />
-              )}
-              {isDownloading
-                ? "生成中"
-                : previewMode === "wide"
-                  ? `${previewPrimaryVerb}横版 PNG`
-                : `${previewPrimaryVerb} PNG`}
+              <Download aria-hidden="true" size={18} />
+              {previewMode === "wide" ? `${previewPrimaryVerb}横版 PNG` : `${previewPrimaryVerb} PNG`}
             </button>
           ) : null}
         </div>
-      </section>
-    </div>
+    </AppDialog>
   );
+
+  function handleClose() {
+    if (!isCloseLocked) {
+      onClose();
+    }
+  }
+
+  function goToStep(step: ReportGenerationDialogStep) {
+    closeButtonRef.current?.focus({ preventScroll: true });
+    setDialogStep(step);
+  }
+
+  function handlePreviewTabKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const count = previewOptions.length;
+    const nextIndex = event.key === "ArrowRight" ? (index + 1) % count
+      : event.key === "ArrowLeft" ? (index + count - 1) % count
+        : event.key === "Home" ? 0
+          : event.key === "End" ? count - 1 : undefined;
+    if (nextIndex === undefined) {
+      return;
+    }
+
+    event.preventDefault();
+    const nextMode = previewOptions[nextIndex].mode;
+    setPreviewMode(nextMode);
+    document.getElementById(`${dialogId}-${nextMode}-tab`)?.focus();
+  }
 
   function handleDraftPeriodChange(period: ReadingStatsPeriod) {
     setDraftPeriod(period);
@@ -723,7 +696,6 @@ export function ReportGenerationWizardDialog({
         selectedYear
       });
       handleDraftPeriodChange(selection.period);
-      setPreviewMode("wide");
       return;
     }
 
@@ -741,7 +713,7 @@ export function ReportGenerationWizardDialog({
 
   function handleGenerateReport() {
     onGenerateReport(draftPeriod);
-    setDialogStep("preview");
+    goToStep("preview");
   }
 
   function handleShareReport() {

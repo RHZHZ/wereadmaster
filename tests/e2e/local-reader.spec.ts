@@ -58,6 +58,65 @@ const LONG_HIGHLIGHT = `${SELECTED_TEXT} ${LONG_THOUGHT}`;
 const LONG_AI_QUESTION =
   "这条 AI 提问用于验证侧栏卡片边界：averyveryverylongquestiontoken_without_spaces_0123456789abcdefghijklmnopqrstuvwxyz@example-domain-with-extra-long-name.test/path/to/question?query=local-reader-ai-card-boundary，同时继续补充一段中文问题，确认问题、原文、状态和右侧操作按钮不会互相覆盖，也不会撑开侧栏卡片。";
 
+for (const { width, theme, fontScale } of [
+  { width: 1440, theme: "light", fontScale: "normal" },
+  { width: 1024, theme: "dark", fontScale: "extraLarge" },
+  { width: 390, theme: "light", fontScale: "extraLarge" },
+  { width: 390, theme: "dark", fontScale: "extraLarge" },
+]) {
+  test(`P1 本地书库布局 ${width}px ${theme}`, async ({ page }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript((preferences) => {
+      localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+    }, { themeMode: theme, fontScale, density: width === 1440 ? "comfortable" : "compact" });
+    await openPreviewLocalLibrary(page);
+
+    const library = page.getByRole("region", { name: "本地书库", exact: true });
+    const choose = library.getByRole("button", { name: "选择文件", exact: true });
+    const panel = library.getByLabel("导入本地图书");
+    const list = library.getByRole("region", { name: "本地图书列表" });
+    const search = library.getByPlaceholder("搜索书名、作者或关键词");
+    const importPath = panel.getByRole("button", { name: "导入路径" });
+    await expect(page.getByRole("heading", { name: "本地书库", exact: true })).toHaveCount(1);
+    await expect(page.locator(".topbar")).toHaveCount(0);
+    await expect(list.getByRole("button", { name: /月亮与六便士 EPUB/ })).toBeVisible();
+    await expect(choose).toHaveCount(1);
+    await expect(choose).toBeInViewport({ ratio: 1 });
+    expect((await choose.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    if (width <= 980) {
+      await expect(library.locator("header").getByRole("button", { name: "选择文件" })).toBeVisible();
+      expect((await panel.boundingBox())!.y).toBeGreaterThanOrEqual((await list.boundingBox())!.y + (await list.boundingBox())!.height);
+    } else {
+      await expect(panel.getByRole("button", { name: "选择文件" })).toBeVisible();
+      expect((await panel.boundingBox())!.x).toBeGreaterThanOrEqual((await list.boundingBox())!.x + (await list.boundingBox())!.width);
+    }
+    for (const area of [library, library.locator("header"), library.locator(".local-library-meta-row"), panel, list]) {
+      await expect.poll(() => area.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await page.screenshot({ path: testInfo.outputPath(`local-library-${width}-${theme}.png`), animations: "disabled" });
+
+    await page.keyboard.press("Control+K");
+    await expect(search).toBeFocused();
+    await search.fill("月亮与六便士");
+    await expect(list.getByRole("button", { name: /小王子 TXT/ })).toHaveCount(0);
+    await library.getByRole("button", { name: "清空搜索" }).click();
+    const epub = library.getByRole("tab", { name: "EPUB", exact: true });
+    await epub.click();
+    await expect(epub).toHaveAttribute("aria-selected", "true");
+    await expect(list.getByRole("button", { name: /月亮与六便士 EPUB/ })).toBeVisible();
+    await expect(list.getByRole("button", { name: /小王子 TXT/ })).toHaveCount(0);
+    for (const name of ["列表视图", "网格视图"]) {
+      const toggle = library.getByRole("button", { name });
+      await toggle.click();
+      await expect(toggle).toHaveAttribute("aria-pressed", "true");
+    }
+    await expect(importPath).toBeDisabled();
+    await panel.getByPlaceholder("C:/Books/example.epub").fill("C:/Books/preview.epub");
+    await expect(importPath).toBeEnabled();
+    await importPath.click({ trial: true });
+  });
+}
+
 test.describe("本地阅读器想法详情", () => {
   test.describe.configure({ timeout: 90_000 });
 

@@ -6,14 +6,19 @@ import {
   useRef,
   useState,
   startTransition,
-  type KeyboardEvent as ReactKeyboardEvent
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+  type RefObject
 } from "react";
 import {
   AlertCircle,
   BookOpen,
   Copy,
+  ExternalLink,
   Compass,
   Headphones,
+  LayoutGrid,
+  List,
   MoreHorizontal,
   Newspaper,
   RefreshCw,
@@ -28,6 +33,7 @@ import { useToast } from "../components/ToastProvider";
 import { copyTextToClipboard } from "../lib/clipboard";
 import {
   getCommandErrorMessage,
+  openBookInWeread,
   patchReadingItemState,
   type BookshelfResponse,
   type CommandErrorInfo
@@ -47,6 +53,9 @@ import {
 } from "./bookshelf-filter";
 
 type BookshelfPageProps = {
+  isActive?: boolean;
+  allowSplitPreview?: boolean;
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   bookshelf?: BookshelfResponse;
   isLoading: boolean;
@@ -60,17 +69,30 @@ type BookshelfPageProps = {
 
 type ShelfEntryCardProps = {
   entry: ShelfEntry;
-  onOpenDetail: (entry: ShelfEntry) => void;
+  previewSelected?: boolean;
+  onOpenDetail: (entry: ShelfEntry, trigger: HTMLButtonElement) => void;
   onSearchInDiscovery: (entry: ShelfEntry) => void;
   onCopyTitle: (entry: ShelfEntry) => void;
   onSaveCandidate: (entry: ShelfEntry) => void;
 };
 
+type ShelfView = "grid" | "list";
+
+const SHELF_VIEWS = [
+  { id: "grid", label: "网格", icon: LayoutGrid },
+  { id: "list", label: "列表", icon: List }
+] as const;
+
 const BOOKSHELF_INITIAL_VISIBLE_COUNT = 96;
 const BOOKSHELF_VISIBLE_COUNT_STEP = 96;
 const BOOKSHELF_LOAD_MORE_THRESHOLD = 120;
 
+const SHELF_PREVIEW_QUERY = "(min-width: 1220px)";
+
 export function BookshelfPage({
+  isActive = true,
+  allowSplitPreview = true,
+  mobileNavigation,
   credentialStatus,
   bookshelf,
   isLoading,
@@ -87,6 +109,17 @@ export function BookshelfPage({
   const [isCategoryExpanded, setIsCategoryExpanded] = useState(false);
   const [isArchiveExpanded, setIsArchiveExpanded] = useState(false);
   const [query, setQuery] = useState("");
+  const [shelfView, setShelfView] = useState<ShelfView>("grid");
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [isWide, setIsWide] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia?.(SHELF_PREVIEW_QUERY).matches === true
+  );
+  const canPreview = allowSplitPreview && isWide;
+  const [previewId, setPreviewId] = useState<string>();
+  const previewRef = useRef<HTMLElement>(null);
+  const previewTriggerRef = useRef<HTMLButtonElement>();
+  const shouldRestoreShelfFocus = useRef(false);
+  const shouldFocusPreview = useRef(false);
   const [visibleCount, setVisibleCount] = useState(BOOKSHELF_INITIAL_VISIBLE_COUNT);
   const deferredQuery = useDeferredValue(query);
   const firstResultRef = useRef<HTMLButtonElement | null>(null);
@@ -130,6 +163,65 @@ export function BookshelfPage({
   const nextLoadCount = Math.min(BOOKSHELF_VISIBLE_COUNT_STEP, remainingEntryCount);
   const hasQuery = deferredQuery.trim().length > 0;
   const { showToast } = useToast();
+  const previewEntry = canPreview && previewId
+    ? visibleEntries.find((entry) => entry.type === "book" && entry.id === previewId)
+    : undefined;
+
+  useEffect(() => {
+    const media = window.matchMedia?.(SHELF_PREVIEW_QUERY);
+    if (!media) return;
+    const update = () => {
+      if (!media.matches && previewRef.current?.contains(document.activeElement)) {
+        const trigger = previewTriggerRef.current;
+        (trigger?.isConnected ? trigger : searchInputRef.current)?.focus({ preventScroll: true });
+      }
+      setIsWide(media.matches);
+    };
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    if (previewId && !previewEntry) {
+      setPreviewId(undefined);
+    }
+  }, [previewId, previewEntry]);
+
+  useEffect(() => {
+    if (!isActive || !shouldRestoreShelfFocus.current) return;
+    shouldRestoreShelfFocus.current = false;
+    const trigger = previewTriggerRef.current;
+    (trigger?.isConnected ? trigger : searchInputRef.current)?.focus({ preventScroll: true });
+  }, [isActive]);
+
+  function closePreview() {
+    const trigger = previewTriggerRef.current;
+    (trigger?.isConnected ? trigger : searchInputRef.current)?.focus({ preventScroll: true });
+    setPreviewId(undefined);
+  }
+
+  function activateBook(entry: ShelfEntry, trigger: HTMLButtonElement) {
+    previewTriggerRef.current = trigger;
+    if (!canPreview) {
+      shouldRestoreShelfFocus.current = true;
+      onOpenDetail(entry);
+      return;
+    }
+    if (previewEntry?.id === entry.id) {
+      previewRef.current?.focus();
+      return;
+    }
+    shouldFocusPreview.current = true;
+    setPreviewId(entry.id);
+  }
+
+  useEffect(() => {
+    if (isActive && previewEntry && shouldFocusPreview.current) {
+      shouldFocusPreview.current = false;
+      previewRef.current?.focus();
+    }
+  }, [isActive, previewEntry]);
 
   useEffect(() => {
     if (!shouldShowCategoryPanel) {
@@ -217,6 +309,7 @@ export function BookshelfPage({
     startTransition(() => {
       setQuery("");
     });
+    searchInputRef.current?.focus();
   }
 
   function handleResetFilters() {
@@ -247,7 +340,7 @@ export function BookshelfPage({
       return;
     }
 
-    if (event.key === "Enter" && filteredEntries.length > 0) {
+    if (event.key === "Enter" && query === deferredQuery && filteredEntries.length > 0) {
       event.preventDefault();
       firstResultRef.current?.focus();
     }
@@ -294,28 +387,20 @@ export function BookshelfPage({
 
   return (
     <section className="bookshelf-page" aria-label="书架">
-      <div className="bookshelf-toolbar">
-        <div>
-          <p className="section-kicker">本地缓存</p>
-          <h3>我的微信读书书架</h3>
-          <p>先把书架同步到本机，再从这里进入阅读、整理和复盘流程。</p>
+      <header className="bookshelf-toolbar browse-page-header">
+        <div className="browse-page-heading">
+          {mobileNavigation}
+          <h2>微信书架</h2>
         </div>
-        <button className="sync-button" type="button" onClick={onSync} disabled={!hasCredential || isSyncing}>
-          <RefreshCw aria-hidden="true" size={18} className={isSyncing ? "spin" : ""} />
-          <span>{isSyncing ? "同步中" : "同步书架"}</span>
-        </button>
-      </div>
+        {hasCredential && entries.length > 0 && error?.code !== "upgrade_required" ? (
+          <button className="sync-button" type="button" onClick={onSync} disabled={isSyncing}>
+            <RefreshCw aria-hidden="true" size={18} className={isSyncing ? "spin" : ""} />
+            <span>{isSyncing ? "同步中" : "同步书架"}</span>
+          </button>
+        ) : null}
+      </header>
 
-      <section className="shelf-summary-row" aria-label="书架统计">
-        <SummaryPill label="全部" value={summary?.totalVisibleEntries ?? 0} />
-        <SummaryPill label="电子书" value={summary?.bookCount ?? 0} />
-        <SummaryPill label="有声书" value={summary?.albumCount ?? 0} />
-        <SummaryPill label="文章收藏" value={summary?.mpCount ?? 0} />
-        <SummaryPill label="私密" value={summary?.secretCount ?? 0} />
-        <SummaryPill label="微信书单" value={archives.length} />
-      </section>
-
-      {!hasCredential ? (
+      {!hasCredential && !isLoading ? (
         <CredentialSetupCard
           title="先保存 API Key"
           description="保存凭据后可同步书架。"
@@ -324,15 +409,47 @@ export function BookshelfPage({
       ) : null}
 
       {error?.code === "upgrade_required" ? (
-        <SkillUpgradeNotice error={error} onRetry={onSync} retryLabel="升级后同步" />
+        <SkillUpgradeNotice error={error} onRetry={hasCredential && !isSyncing ? onSync : undefined} retryLabel="升级后同步" />
       ) : error ? (
-        <div className="status-message status-message--error">
+        <div className="status-message status-message--error" role="status">
           <AlertCircle aria-hidden="true" size={18} />
           <span>{getCommandErrorMessage(error)}</span>
         </div>
       ) : null}
 
-      <section className="bookshelf-filter-stack" aria-label="书架筛选">
+      {entries.length > 0 ? (
+        <div className="bookshelf-browse-tools">
+          <div className="bookshelf-search-row">
+            <label className="search-field">
+              <Search aria-hidden="true" size={18} />
+              <input
+                ref={searchInputRef}
+                aria-label="按书名、作者或分类筛选书架"
+                value={query}
+                onChange={(event) => handleQueryChange(event.target.value)}
+                onKeyDown={handleQueryKeyDown}
+                placeholder="按书名、作者或分类筛选书架"
+              />
+            </label>
+            {query ? (
+              <button className="text-button bookshelf-search-clear" type="button" onClick={handleClearQuery}>
+                <X aria-hidden="true" size={16} />
+                清空
+              </button>
+            ) : null}
+          </div>
+          <div className="bookshelf-view-switch" role="group" aria-label="书架视图">
+            {SHELF_VIEWS.map(({ id, label, icon: Icon }) => (
+              <button key={id} type="button" aria-pressed={shelfView === id} onClick={() => setShelfView(id)}>
+                <Icon aria-hidden="true" size={16} />
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {entries.length > 0 && <section className="bookshelf-filter-stack" aria-label="书架筛选">
         <div className="bookshelf-filter-group">
           <span className="bookshelf-filter-label">类型</span>
           <div className="filter-tabs bookshelf-filter-tabs bookshelf-filter-tabs--type" role="tablist" aria-label="书架类型筛选">
@@ -442,9 +559,9 @@ export function BookshelfPage({
             </div>
           </section>
         ) : null}
-      </section>
+      </section>}
 
-      {selectedArchive ? (
+      {entries.length > 0 && selectedArchive ? (
         <ArchiveNotice archive={selectedArchive} />
       ) : shouldShowArchivePanel && archiveFilter === "unarchived" ? (
         <div className="bookshelf-archive-notice" aria-label="未归入书单说明">
@@ -453,38 +570,17 @@ export function BookshelfPage({
         </div>
       ) : null}
 
-      {entries.length > 0 ? (
-        <div className="bookshelf-search-row">
-          <label className="search-field">
-            <Search aria-hidden="true" size={18} />
-            <input
-              value={query}
-              onChange={(event) => handleQueryChange(event.target.value)}
-              onKeyDown={handleQueryKeyDown}
-              placeholder="按书名、作者或分类筛选书架"
-            />
-          </label>
-          {query ? (
-            <button className="text-button bookshelf-search-clear" type="button" onClick={handleClearQuery}>
-              <X aria-hidden="true" size={16} />
-              清空
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+      {isLoading && entries.length === 0 ? <ShelfLoading /> : null}
 
-      {isLoading ? <ShelfLoading /> : null}
-
-      {!isLoading && entries.length === 0 ? (
+      {!isLoading && hasCredential && entries.length === 0 && error?.code !== "upgrade_required" ? (
         <EmptyShelf
-          hasCredential={hasCredential}
+          hasSynced={Boolean(bookshelf?.syncState?.lastSuccessAt) && !error}
           onSync={onSync}
-          onOpenSettings={onOpenSettings}
           isSyncing={isSyncing}
         />
       ) : null}
 
-      {!isLoading && entries.length > 0 && filteredEntries.length === 0 ? (
+      {entries.length > 0 && filteredEntries.length === 0 ? (
         <section className="empty-inline" aria-label="筛选无结果">
           <SearchX aria-hidden="true" size={28} />
           <h3>{emptyResultTitle(hasQuery, categoryFilter, archiveFilter)}</h3>
@@ -495,37 +591,62 @@ export function BookshelfPage({
         </section>
       ) : null}
 
-      {!isLoading && filteredEntries.length > 0 ? (
-        <section className="bookshelf-results" aria-label="书架条目">
-          <div className="bookshelf-results-bar" aria-live="polite">
-            <span>
-              {remainingEntryCount > 0
-                ? `已显示 ${visibleEntryCount} / 共 ${filteredEntries.length} 条`
-                : `共 ${filteredEntries.length} 条`}
-            </span>
-          </div>
-          <div className="book-grid" aria-label="书架条目列表">
-            {visibleEntries.map((entry, index) => (
-              <ShelfEntryCard
-                key={`${entry.type}-${entry.id}`}
-                entry={entry}
-                ref={index === 0 ? firstResultRef : undefined}
-                onOpenDetail={onOpenDetail}
-                onSearchInDiscovery={onSearchInDiscovery}
-                onCopyTitle={(nextEntry) => void handleCopyEntryTitle(nextEntry)}
-                onSaveCandidate={(nextEntry) => void handleSaveCandidate(nextEntry)}
-              />
-            ))}
-          </div>
-          {remainingEntryCount > 0 ? (
-            <div className="bookshelf-load-more" aria-label="书架加载更多">
-              <p>还有 {remainingEntryCount} 条未显示</p>
-              <button className="secondary-action" type="button" onClick={handleLoadMoreEntries}>
-                <span>加载更多</span>
-                <small>继续显示 {nextLoadCount} 条</small>
-              </button>
+      {filteredEntries.length > 0 ? (
+        <div className={previewEntry ? "bookshelf-results-layout has-preview" : "bookshelf-results-layout"}>
+          <section className="bookshelf-results" aria-label="书架条目">
+            <div className="bookshelf-results-bar" role="status">
+              <span>
+                {remainingEntryCount > 0
+                  ? `已显示 ${visibleEntryCount} / 共 ${filteredEntries.length} 条`
+                  : `共 ${filteredEntries.length} 条`}
+              </span>
             </div>
+            <div className="book-grid" data-view={shelfView} aria-label="书架条目列表">
+              {visibleEntries.map((entry, index) => (
+                <ShelfEntryCard
+                  key={`${entry.type}-${entry.id}`}
+                  entry={entry}
+                  ref={index === 0 ? firstResultRef : undefined}
+                  previewSelected={canPreview && entry.type === "book" ? previewEntry?.id === entry.id : undefined}
+                  onOpenDetail={activateBook}
+                  onSearchInDiscovery={onSearchInDiscovery}
+                  onCopyTitle={(nextEntry) => void handleCopyEntryTitle(nextEntry)}
+                  onSaveCandidate={(nextEntry) => void handleSaveCandidate(nextEntry)}
+                />
+              ))}
+            </div>
+            {remainingEntryCount > 0 ? (
+              <div className="bookshelf-load-more" aria-label="书架加载更多">
+                <p>还有 {remainingEntryCount} 条未显示</p>
+                <button className="secondary-action" type="button" onClick={handleLoadMoreEntries}>
+                  <span>加载更多</span>
+                  <small>继续显示 {nextLoadCount} 条</small>
+                </button>
+              </div>
+            ) : null}
+          </section>
+          {previewEntry ? (
+            <ShelfBookPreview
+              key={previewEntry.id}
+              entry={previewEntry}
+              panelRef={previewRef}
+              onClose={closePreview}
+              onOpenDetail={() => {
+                shouldRestoreShelfFocus.current = true;
+                onOpenDetail(previewEntry);
+              }}
+            />
           ) : null}
+        </div>
+      ) : null}
+      {summary && entries.length > 0 ? (
+        <section className="shelf-summary-row" aria-label="书架统计">
+          <SummaryPill label="全部" value={summary.totalVisibleEntries} />
+          <SummaryPill label="电子书" value={summary.bookCount} />
+          <SummaryPill label="有声书" value={summary.albumCount} />
+          <SummaryPill label="文章收藏" value={summary.mpCount} />
+          <SummaryPill label="私密" value={summary.secretCount} />
+          <SummaryPill label="微信书单" value={archives.length} />
         </section>
       ) : null}
     </section>
@@ -590,41 +711,101 @@ function ShelfLoading() {
 }
 
 function EmptyShelf({
-  hasCredential,
+  hasSynced,
   onSync,
-  onOpenSettings,
   isSyncing
 }: {
-  hasCredential: boolean;
+  hasSynced: boolean;
   onSync: () => void;
-  onOpenSettings: () => void;
   isSyncing: boolean;
 }) {
   return (
     <section className="empty-state" aria-label="书架为空">
       <img src={emptyShelf} alt="" />
       <div>
-        <h3>{hasCredential ? "还没有同步书架" : "书架等待连接"}</h3>
-        <p>
-          {hasCredential
-            ? "同步后会把电子书、有声书和文章收藏写入本机缓存，作为后续复盘和整理的入口。"
-            : "保存 API Key 后即可把个人书架同步到本机缓存，继续整理阅读成果。"}
-        </p>
-        <button
-          className="secondary-action"
-          type="button"
-          onClick={hasCredential ? onSync : onOpenSettings}
-          disabled={hasCredential && isSyncing}
-        >
-          {hasCredential ? "同步书架" : "打开设置"}
+        <h3>{hasSynced ? "书架暂无条目" : "本机暂无书架条目"}</h3>
+        <p>{hasSynced ? "最近一次同步没有可显示的条目，可再次同步检查更新。" : "同步后可在本机浏览电子书、有声书和文章收藏。"}</p>
+        <button className="secondary-action bookshelf-empty-sync" type="button" onClick={onSync} disabled={isSyncing}>
+          <RefreshCw aria-hidden="true" size={18} className={isSyncing ? "spin" : ""} />
+          {isSyncing ? "同步中" : "同步书架"}
         </button>
       </div>
     </section>
   );
 }
 
+function ShelfBookPreview({ entry, panelRef, onClose, onOpenDetail }: {
+  entry: ShelfEntry;
+  panelRef: RefObject<HTMLElement>;
+  onClose: () => void;
+  onOpenDetail: () => void;
+}) {
+  const [isOpening, setIsOpening] = useState(false);
+  const [openError, setOpenError] = useState<string>();
+
+  async function openOriginal() {
+    setIsOpening(true);
+    setOpenError(undefined);
+    try {
+      const result = await openBookInWeread(entry.id);
+      if (!result.opened) {
+        setOpenError(result.message || "无法打开微信读书，请确认本机已安装微信读书客户端。");
+      }
+    } catch (error) {
+      setOpenError(getCommandErrorMessage(error));
+    } finally {
+      setIsOpening(false);
+    }
+  }
+
+  return (
+    <aside
+      ref={panelRef}
+      className="bookshelf-preview"
+      aria-label="书籍预览"
+      id="bookshelf-book-preview"
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          onClose();
+        }
+      }}
+    >
+      <div className="bookshelf-preview-bar">
+        <span>书籍预览</span>
+        <button className="text-button" type="button" aria-label="关闭书籍预览" onClick={onClose}>
+          <X aria-hidden="true" size={18} />
+        </button>
+      </div>
+      <div className="bookshelf-preview-book">
+        <span className="cover-frame">
+          {entry.cover ? <img src={entry.cover} alt="" /> : <BookOpen aria-hidden="true" size={28} />}
+        </span>
+        <div>
+          <h3>{entry.title}</h3>
+          {entry.author ? <p>{entry.author}</p> : null}
+          {entry.category ? <p>{entry.category}</p> : null}
+        </div>
+      </div>
+      <p className="bookshelf-preview-meta">
+        电子书{entry.isTop ? " · 置顶" : ""}{entry.isSecret ? " · 私密" : ""}{entry.isFinished ? " · 已读完" : ""}
+      </p>
+      <div className="bookshelf-preview-actions">
+        <button className="btn-primary" type="button" onClick={onOpenDetail}>查看完整详情</button>
+        <button className="btn-ghost" type="button" disabled={isOpening} onClick={() => void openOriginal()}>
+          <ExternalLink aria-hidden="true" size={16} />
+          {isOpening ? "正在打开" : "在微信读书打开"}
+        </button>
+      </div>
+      {openError ? <p className="status-message status-message--error" role="status">{openError}</p> : null}
+    </aside>
+  );
+}
+
 const ShelfEntryCard = forwardRef<HTMLButtonElement, ShelfEntryCardProps>(({
   entry,
+  previewSelected,
   onOpenDetail,
   onSearchInDiscovery,
   onCopyTitle,
@@ -643,8 +824,10 @@ const ShelfEntryCard = forwardRef<HTMLButtonElement, ShelfEntryCardProps>(({
   }
 
   function handleMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (event.key === "Escape") {
+    if (event.key === "Escape" && isMenuOpen) {
       event.preventDefault();
+      event.stopPropagation();
+      event.currentTarget.querySelector<HTMLButtonElement>(".shelf-card-menu-trigger")?.focus();
       closeMenu();
     }
   }
@@ -672,9 +855,10 @@ const ShelfEntryCard = forwardRef<HTMLButtonElement, ShelfEntryCardProps>(({
         </span>
         <span className="shelf-card-copy">
           <strong>{entry.title}</strong>
-          <small>{entry.author || entry.category || filterLabels[entry.type]}</small>
+          {entry.author || entry.category ? <small>{entry.author || entry.category}</small> : null}
           <span className="shelf-card-meta">
-            {entry.isTop ? "置顶" : filterLabels[entry.type]}
+            {filterLabels[entry.type]}
+            {entry.isTop ? " · 置顶" : ""}
             {entry.isSecret ? " · 私密" : ""}
             {entry.isFinished ? " · 已读完" : ""}
           </span>
@@ -685,7 +869,7 @@ const ShelfEntryCard = forwardRef<HTMLButtonElement, ShelfEntryCardProps>(({
 
   return (
     <article
-      className={`shelf-card ${isBook ? "" : "shelf-card--menu-card"}`}
+      className={`shelf-card${isBook ? "" : " shelf-card--menu-card"}${previewSelected ? " is-preview-selected" : ""}`}
       aria-label={`${entry.title} ${filterLabels[entry.type]}`}
     >
       {isBook ? (
@@ -693,7 +877,9 @@ const ShelfEntryCard = forwardRef<HTMLButtonElement, ShelfEntryCardProps>(({
           ref={ref}
           type="button"
           className="shelf-card-main shelf-card-main--button"
-          onClick={() => onOpenDetail(entry)}
+          aria-expanded={previewSelected}
+          aria-controls={previewSelected ? "bookshelf-book-preview" : undefined}
+          onClick={(event) => onOpenDetail(entry, event.currentTarget)}
         >
           {renderCardContent()}
         </button>

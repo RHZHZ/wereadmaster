@@ -28,6 +28,10 @@ import {
   getNoteSynthesisJob,
   getCommandErrorMessage,
   getReadingAssistantPreferences,
+  getReadingAssistantNoteSyncCoverage,
+  startNoteSync,
+  getNoteSyncJob,
+  cancelNoteSync,
   continueNoteSynthesis,
   retryFailedNoteSynthesisBatches,
   cancelNoteSynthesis,
@@ -67,6 +71,7 @@ import type {
   ReadingAssistantMessage,
   ReadingAssistantBookCatalogItem,
   ReadingAssistantNoteSearchOutput,
+  ReadingAssistantNoteSyncCoverage,
   ReadingAssistantPreferences,
   ReadingAssistantRecommendedBook,
   ReadingAssistantWereadSearchResult,
@@ -74,6 +79,8 @@ import type {
   ReadingAssistantUsedContext,
   RetrievalDiagnostic,
   NoteSynthesisJob,
+  NoteSyncJob,
+  NoteSyncJobResponse,
   SearchResult
 } from "../lib/types";
 
@@ -176,7 +183,13 @@ export function mergeReadingAssistantNoteSearchPages(
     truncated: items.length < current.matchedItemCount,
     hasMore,
     nextCursor: hasMore ? next.nextCursor : undefined,
-    items
+    items,
+    ...(next.syncCoverage ? { syncCoverage: next.syncCoverage } : {}),
+    ...(next.coverageRevision ? { coverageRevision: next.coverageRevision } : {}),
+    ...(next.searchCorpusRevision
+      ? { searchCorpusRevision: next.searchCorpusRevision }
+      : {}),
+    ...(next.lastSyncAt ? { lastSyncAt: next.lastSyncAt } : {})
   };
 }
 
@@ -327,10 +340,12 @@ export function ReadingAssistantNoteCountAction({
 
 export function ReadingAssistantNoteSearchAction({
   action,
-  onLoadMore
+  onLoadMore,
+  onSyncSearch
 }: {
   action: ReadingAssistantNoteSearchActionPayload;
   onLoadMore?: (cursor: string) => void;
+  onSyncSearch?: (result: ReadingAssistantNoteSearchOutput) => void;
 }) {
   const modeLabel =
     action.mode === "recent"
@@ -343,6 +358,16 @@ export function ReadingAssistantNoteSearchAction({
             ? "本地词法回退"
             : "词法检索";
   const coverageLabel = action.coverage === "exhaustiveMatch" ? "词面全部匹配" : "相关结果";
+  const legacyExactLexicalMatch =
+    action.matchedCountMeaning === undefined &&
+    action.coverage === "exhaustiveMatch" &&
+    (action.mode === "lexical" ||
+      action.mode === "likeFallback" ||
+      action.mode === "hybridFallback");
+  const countLabel =
+    action.matchedCountMeaning === "exactLexicalMatches" || legacyExactLexicalMatch
+      ? "匹配"
+      : "候选";
   const isLibrarySearch = action.scope === "library";
   const diagnosticLabel = formatRetrievalDiagnostic(action.diagnostic);
   return (
@@ -357,9 +382,16 @@ export function ReadingAssistantNoteSearchAction({
         </strong>
         {isLibrarySearch ? <span>涉及 {action.searchedBookCount} 本书</span> : null}
         <span>{action.queryText ? `主题：${action.queryText}` : "主题：近期笔记"}</span>
-        <span>{coverageLabel} · {modeLabel} · 匹配 {action.matchedItemCount} 条 · 展示 {action.includedItemCount} 条</span>
-        {diagnosticLabel ? <small>{diagnosticLabel}</small> : null}
+        <span>
+          {coverageLabel} · {modeLabel}
+          {action.availableItemCount !== undefined
+            ? ` · 本地可检索 ${action.availableItemCount} 条`
+            : null}
+          {` · ${countLabel} ${action.matchedItemCount} 条 · 展示 ${action.includedItemCount} 条`}
+        </span>
+      {diagnosticLabel ? <small>{diagnosticLabel}</small> : null}
       </div>
+      <ReadingAssistantNoteSyncPrompt action={action} onResult={onSyncSearch} />
       {action.items.length === 0 ? (
         <p className="reading-assistant-search-status">没有找到匹配的本地笔记。</p>
       ) : (
@@ -384,6 +416,438 @@ export function ReadingAssistantNoteSearchAction({
         </div>
       ) : null}
     </div>
+  );
+}
+
+export type NoteSyncPromptPhase =
+  | "idle"
+  | "checkingCoverage"
+  | "awaitingSyncConfirmation"
+  | "syncingNotes"
+  | "updatingRetrievalIndex"
+  | "searchingLocalNotes"
+  | "completed"
+  | "error";
+
+const NOTE_SYNC_POLL_INTERVAL_MS = 500;
+const NOTE_SYNC_POLL_TIMEOUT_MS = 10 * 60 * 1000;
+
+export function getNoteSyncPromptStatusLabel(
+  phase: NoteSyncPromptPhase,
+  job?: NoteSyncJob
+): string {
+  const progress = job
+    ? " · " + job.completedBooks + "/" + Math.max(job.totalBooks, 0) + " 本书 · 已接收 " + job.receivedNotes + " 条 · 已保存 " + job.committedNotes + " 条"
+    : "";
+
+  switch (phase) {
+    case "checkingCoverage":
+      return "正在确认本地笔记覆盖…";
+    case "awaitingSyncConfirmation":
+      return "已读取本地覆盖，等待确认同步。";
+    case "syncingNotes":
+      return job?.status === "cancel_requested"
+        ? "正在请求停止同步" + progress
+        : "正在同步笔记" + (progress || "…");
+    case "updatingRetrievalIndex":
+      return "正在更新本地检索索引…";
+    case "searchingLocalNotes":
+      return "正在用最新本地笔记重搜…";
+    case "completed":
+      if (job?.status === "cancelled" || job?.status === "cancel_requested") {
+        return "已停止，已保存 " + job.committedNotes + " 条内容。";
+      }
+      if (job?.status === "partial") {
+        return "同步部分完成，已用已保存内容重搜" + progress;
+      }
+      if (job?.status === "completed") {
+        return "同步完成，已用最新本地数据重搜" + progress;
+      }
+      return "已使用当前本地数据。";
+    case "error":
+      return "同步或重搜失败。";
+    case "idle":
+    default:
+      return "当前结果基于本地已同步笔记。";
+  }
+}
+
+export function ReadingAssistantNoteSyncPrompt({
+  action,
+  onResult
+}: {
+  action: ReadingAssistantNoteSearchActionPayload;
+  onResult?: (result: ReadingAssistantNoteSearchOutput) => void;
+}) {
+  const [phase, setPhase] = useState<NoteSyncPromptPhase>("idle");
+  const [job, setJob] = useState<NoteSyncJob>();
+  const [bookProgress, setBookProgress] = useState<NoteSyncJobResponse["books"]>([]);
+  const [error, setError] = useState<string>();
+  const [completionMode, setCompletionMode] = useState<"local" | "sync" | "cancelled">("local");
+  const [isCancelling, setIsCancelling] = useState(false);
+  const mountedRef = useRef(true);
+  const cancelRequestedRef = useRef(false);
+
+  useEffect(() => () => {
+    mountedRef.current = false;
+  }, []);
+
+  function beginSyncConfirmation() {
+    setError(undefined);
+    setJob(undefined);
+    setBookProgress([]);
+    cancelRequestedRef.current = false;
+    setIsCancelling(false);
+    setPhase("awaitingSyncConfirmation");
+  }
+
+  function useLocalData() {
+    setError(undefined);
+    setCompletionMode("local");
+    setPhase("completed");
+  }
+
+  async function confirmSync() {
+    setPhase("syncingNotes");
+    setError(undefined);
+    cancelRequestedRef.current = false;
+    setIsCancelling(false);
+    try {
+      const started = await startNoteSync({
+        scope: action.scope === "book" ? "book" : "library",
+        ...(action.bookId ? { bookId: action.bookId } : {}),
+        reason: "readingAssistantNoteSearch",
+        confirmedByUser: true,
+        willSearchAfterCompletion: true
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      setJob(started.job);
+      const finished = await waitForNoteSyncJob(
+        started.job.id,
+        (next) => {
+          if (!mountedRef.current) {
+            return;
+          }
+          setJob(next.job);
+          setBookProgress(next.books);
+        },
+        () => !mountedRef.current
+      );
+      if (!mountedRef.current) {
+        return;
+      }
+      if (finished.status === "cancelled") {
+        setCompletionMode("cancelled");
+        setPhase("completed");
+        return;
+      }
+      setPhase("updatingRetrievalIndex");
+      await yieldToBrowser();
+      if (!mountedRef.current) {
+        return;
+      }
+      setPhase("searchingLocalNotes");
+      const result = await searchReadingAssistantNotes({
+        scope: action.scope,
+        ...(action.bookId ? { bookId: action.bookId } : {}),
+        query: action.queryText,
+        syncIntent: "syncBeforeSearch",
+        syncJobId: finished.id
+      });
+      if (!mountedRef.current) {
+        return;
+      }
+      onResult?.(result);
+      setCompletionMode("sync");
+      setPhase("completed");
+    } catch (nextError) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setError(getCommandErrorMessage(nextError));
+      setPhase("error");
+    }
+  }
+
+  async function handleCancel() {
+    if (!job || isCancelling) {
+      return;
+    }
+    cancelRequestedRef.current = true;
+    setIsCancelling(true);
+    setError(undefined);
+    try {
+      const response = await cancelNoteSync(job.id);
+      if (!mountedRef.current) {
+        return;
+      }
+      setJob((current) => current ? { ...current, status: response.status } : current);
+      if (response.status === "cancelled") {
+        setCompletionMode("cancelled");
+        setPhase("completed");
+      }
+    } catch (nextError) {
+      if (!mountedRef.current) {
+        return;
+      }
+      setError(getCommandErrorMessage(nextError));
+      setPhase("error");
+    } finally {
+      if (mountedRef.current) {
+        setIsCancelling(false);
+      }
+    }
+  }
+
+  if (phase === "idle") {
+    return (
+      <div className="reading-assistant-note-sync-prompt">
+        <span>当前结果基于本地已同步笔记。</span>
+        <button className="text-button" type="button" onClick={useLocalData}>
+          使用当前本地数据
+        </button>
+        <button className="text-button" type="button" onClick={beginSyncConfirmation}>
+          同步全部可访问笔记后重搜
+        </button>
+      </div>
+    );
+  }
+
+  if (phase === "awaitingSyncConfirmation") {
+    return (
+      <div className="reading-assistant-note-sync-prompt is-confirmation" role="alert">
+        <span>将按当前账号同步可访问笔记；已保存的本地笔记不会被删除。是否继续？</span>
+        <button className="text-button" type="button" onClick={() => void confirmSync()}>确认同步并重搜</button>
+        <button className="text-button" type="button" onClick={() => setPhase("idle")}>返回</button>
+      </div>
+    );
+  }
+
+  if (phase === "error") {
+    return (
+      <div className="reading-assistant-note-sync-prompt is-error" role="alert">
+        <span>{error || getNoteSyncPromptStatusLabel("error")}</span>
+        <button className="text-button" type="button" onClick={beginSyncConfirmation}>重试</button>
+        <button className="text-button" type="button" onClick={useLocalData}>使用已有数据</button>
+      </div>
+    );
+  }
+
+  if (phase === "completed") {
+    return (
+      <div className="reading-assistant-note-sync-prompt is-progress" role="status">
+        <span>{
+          completionMode === "local"
+            ? getNoteSyncPromptStatusLabel("completed")
+            : getNoteSyncPromptStatusLabel("completed", job)
+        }</span>
+        <button className="text-button" type="button" onClick={beginSyncConfirmation}>
+          再次同步
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="reading-assistant-note-sync-prompt is-progress" role="status">
+      <span>{getNoteSyncPromptStatusLabel(phase, job)}</span>
+      {bookProgress.length > 0 && phase === "syncingNotes" ? (() => {
+        const activeBook =
+          bookProgress.find((book) => book.status === "syncing") ??
+          bookProgress.find((book) => book.status === "queued");
+        return activeBook ? (
+          <small>
+            当前抓取：{activeBook.title || activeBook.bookId}
+          </small>
+        ) : null;
+      })() : null}
+      {phase === "syncingNotes" ? (
+        <button
+          className="text-button"
+          type="button"
+          onClick={() => void handleCancel()}
+          disabled={isCancelling || cancelRequestedRef.current}
+        >
+          {isCancelling || cancelRequestedRef.current ? "正在停止…" : "取消"}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+async function waitForNoteSyncJob(
+  jobId: string,
+  onUpdate: (response: NoteSyncJobResponse) => void,
+  shouldStop?: () => boolean
+): Promise<NoteSyncJob> {
+  const startedAt = Date.now();
+  for (;;) {
+    if (shouldStop?.()) {
+      throw new Error("笔记同步状态监听已停止。");
+    }
+    const next = await getNoteSyncJob(jobId);
+    onUpdate(next);
+    if (["completed", "partial", "failed", "cancelled"].includes(next.job.status)) {
+      if (next.job.status === "failed") {
+        throw new Error(next.job.errorMessage || "笔记同步失败。");
+      }
+      return next.job;
+    }
+    if (Date.now() - startedAt >= NOTE_SYNC_POLL_TIMEOUT_MS) {
+      throw new Error("同步任务仍在后台运行，请稍后重试或查看笔记覆盖状态。");
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, NOTE_SYNC_POLL_INTERVAL_MS));
+  }
+}
+
+async function yieldToBrowser(): Promise<void> {
+  await new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+export type ReadingAssistantNoteSyncCoverageCardProps = {
+  coverage?: ReadingAssistantNoteSyncCoverage;
+  loading: boolean;
+  error?: string;
+};
+
+function formatNoteCoverageCount(value: number): string {
+  return Math.max(0, Math.floor(value)).toLocaleString("en-US");
+}
+
+function noteCoverageSourceLabel(
+  coverage: ReadingAssistantNoteSyncCoverage
+): string {
+  switch (coverage.sourceCoverage) {
+    case "complete":
+      return "同步覆盖完整";
+    case "partial":
+      return "部分书籍已同步";
+    case "localOnly":
+      return "只有本地数据，尚未确认同步";
+    case "localSyncedOnly":
+      return "仅本地已同步数据";
+    case "unknown":
+    default:
+      return "覆盖范围未知";
+  }
+}
+
+function noteLexicalIndexLabel(
+  state: ReadingAssistantNoteSyncCoverage["indexState"]["lexical"]
+): string {
+  switch (state) {
+    case "ready":
+      return "词法检索已就绪";
+    case "likeFallback":
+      return "词法检索可用（LIKE 回退）";
+    case "missing":
+    default:
+      return "词法索引不可用";
+  }
+}
+
+function noteEmbeddingIndexLabel(
+  indexState: ReadingAssistantNoteSyncCoverage["indexState"]
+): string {
+  switch (indexState.embedding) {
+    case "ready":
+      return indexState.embeddingFreshness === "stale"
+        ? "语义索引已过期"
+        : "语义索引已就绪";
+    case "building":
+      return "语义索引构建中";
+    case "failed":
+      return "语义索引失败，可继续使用词法检索";
+    case "notConfigured":
+    default:
+      return "未配置语义模型，可继续使用词法检索";
+  }
+}
+
+export function ReadingAssistantNoteSyncCoverageCard({
+  coverage,
+  loading,
+  error
+}: ReadingAssistantNoteSyncCoverageCardProps) {
+  const syncState = coverage?.syncState;
+  const syncFailureMessage =
+    syncState?.status === "failed"
+      ? `最近同步失败：${syncState.errorMessage || "请检查同步状态"}`
+      : undefined;
+
+  return (
+    <section
+      className="reading-assistant-note-sync-coverage"
+      aria-label="笔记检索覆盖摘要"
+      aria-busy={loading}
+    >
+      <div className="reading-assistant-note-sync-coverage-head">
+        <div>
+          <strong>笔记检索覆盖</strong>
+          <p>仅覆盖本地已同步数据，不会自动同步远端笔记。</p>
+        </div>
+        {coverage ? (
+          <span className="reading-assistant-note-sync-coverage-source">
+            {noteCoverageSourceLabel(coverage)}
+          </span>
+        ) : null}
+      </div>
+
+      {coverage ? (
+        <>
+          <div className="reading-assistant-note-sync-coverage-stats">
+            <span>
+              <strong>
+                本地已保存 {formatNoteCoverageCount(coverage.localNoteCount)} 条笔记
+              </strong>
+              <small>
+                {coverage.syncedBookCount} / {coverage.knownBookCount} 本书有本地笔记
+              </small>
+            </span>
+            <span>
+              <strong>
+                可检索 {formatNoteCoverageCount(coverage.retrievableNoteCount)} 条
+              </strong>
+              <small>划线和想法均纳入本地检索</small>
+            </span>
+          </div>
+          <div className="reading-assistant-note-sync-coverage-indexes">
+            <span>{noteLexicalIndexLabel(coverage.indexState.lexical)}</span>
+            <span>{noteEmbeddingIndexLabel(coverage.indexState)}</span>
+          </div>
+          <div className="reading-assistant-note-sync-coverage-meta">
+            {syncFailureMessage ? (
+              <small className="is-error">{syncFailureMessage}</small>
+            ) : syncState?.status === "syncing" ? (
+              <small>正在同步笔记，覆盖摘要会随本地数据更新。</small>
+            ) : coverage.lastSuccessfulSyncAt ? (
+              <small>最近同步：{formatAiTimestamp(coverage.lastSuccessfulSyncAt)}</small>
+            ) : (
+              <small>尚未记录成功同步时间。</small>
+            )}
+            {coverage.partialBookCount > 0 ? (
+              <small>待确认覆盖 {coverage.partialBookCount} 本书</small>
+            ) : null}
+          </div>
+        </>
+      ) : loading ? (
+        <div className="reading-assistant-note-sync-coverage-state" role="status">
+          <Loader2 aria-hidden="true" className="spin" size={14} />
+          正在读取本地笔记覆盖…
+        </div>
+      ) : error ? (
+        <div className="reading-assistant-note-sync-coverage-state is-error" role="alert">
+          <strong>笔记覆盖暂不可用</strong>
+          <span>{error}</span>
+        </div>
+      ) : (
+        <div className="reading-assistant-note-sync-coverage-state">
+          暂无本地笔记覆盖数据。
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -887,6 +1351,10 @@ export function ReadingAssistantPanel({
   const noteSynthesisJobRef = useRef<NoteSynthesisJob>();
   const [isLoadingNoteSynthesis, setIsLoadingNoteSynthesis] = useState(false);
   const [noteSynthesisError, setNoteSynthesisError] = useState<string>();
+  const [noteSyncCoverage, setNoteSyncCoverage] =
+    useState<ReadingAssistantNoteSyncCoverage>();
+  const [isLoadingNoteSyncCoverage, setIsLoadingNoteSyncCoverage] = useState(false);
+  const [noteSyncCoverageError, setNoteSyncCoverageError] = useState<string>();
   const [candidateBookStates, setCandidateBookStates] = useState<
     Record<string, RecommendedBookCandidateState>
   >({});
@@ -930,6 +1398,13 @@ export function ReadingAssistantPanel({
   const editableUserMessageId = useMemo(
     () => findEditableUserMessageId(messages, isSubmitting),
     [isSubmitting, messages]
+  );
+  const noteSyncCoverageRequest = useMemo(
+    () =>
+      (scope === "bookDetail" || scope === "bookNotes") && entityId
+        ? ({ scope: "book" as const, bookId: entityId })
+        : ({ scope: "library" as const }),
+    [entityId, scope]
   );
 
   useEffect(() => {
@@ -1017,6 +1492,8 @@ export function ReadingAssistantPanel({
     setCandidateBookStates({});
     setRecommendedBookSearchStates({});
     setErrorMessage(undefined);
+    setNoteSyncCoverage(undefined);
+    setNoteSyncCoverageError(undefined);
     setHistorySearchQuery("");
     setHistoryScopeFilter("all");
     setHistoryCurrentOnly(false);
@@ -1077,6 +1554,45 @@ export function ReadingAssistantPanel({
       }
     };
   }, [entityId, open, scope]);
+
+  useEffect(() => {
+    if (!open || panelView !== "chat") {
+      return;
+    }
+
+    let isMounted = true;
+    let timer: number | undefined;
+    const refresh = async () => {
+      setIsLoadingNoteSyncCoverage(true);
+      try {
+        const nextCoverage = await getReadingAssistantNoteSyncCoverage(
+          noteSyncCoverageRequest.scope,
+          noteSyncCoverageRequest.bookId
+        );
+        if (isMounted) {
+          setNoteSyncCoverage(nextCoverage);
+          setNoteSyncCoverageError(undefined);
+        }
+      } catch (error) {
+        if (isMounted) {
+          setNoteSyncCoverageError(getCommandErrorMessage(error));
+        }
+      } finally {
+        if (isMounted) {
+          setIsLoadingNoteSyncCoverage(false);
+        }
+      }
+    };
+
+    void refresh();
+    timer = window.setInterval(() => void refresh(), 5000);
+    return () => {
+      isMounted = false;
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+      }
+    };
+  }, [noteSyncCoverageRequest, open, panelView]);
 
   useEffect(() => {
     if (!open) {
@@ -1914,6 +2430,15 @@ export function ReadingAssistantPanel({
       return (
         <ReadingAssistantNoteSearchAction
           action={action}
+          onSyncSearch={(next) => {
+            setMessages((current) =>
+              current.map((item) =>
+                item.id === message.id && item.action?.type === "noteSearch"
+                  ? { ...item, action: { type: "noteSearch", payload: next } }
+                  : item
+              )
+            );
+          }}
           onLoadMore={
             loadingNoteSearchMessageId === message.id
               ? undefined
@@ -2149,6 +2674,11 @@ export function ReadingAssistantPanel({
     return (
       <div className="reading-assistant-chat-view">
         {renderContextRow()}
+        <ReadingAssistantNoteSyncCoverageCard
+          coverage={noteSyncCoverage}
+          loading={isLoadingNoteSyncCoverage}
+          error={noteSyncCoverageError}
+        />
         <ReadingAssistantNoteSynthesisStatus
           job={noteSynthesisJob}
           loading={isLoadingNoteSynthesis}

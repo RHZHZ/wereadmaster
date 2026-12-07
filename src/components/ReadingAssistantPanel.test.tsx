@@ -5,6 +5,9 @@ import {
   ReadingAssistantBookCatalogAction,
   ReadingAssistantCategoryBooksAction,
   ReadingAssistantMarkdownLite,
+  ReadingAssistantNoteSyncCoverageCard,
+  ReadingAssistantNoteSyncPrompt,
+  getNoteSyncPromptStatusLabel,
   ReadingAssistantNoteCountAction,
   ReadingAssistantNoteSearchAction,
   ReadingAssistantNoteSynthesisStatus,
@@ -17,6 +20,194 @@ import {
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn()
 }));
+
+describe("ReadingAssistantNoteSyncCoverageCard", () => {
+  it("renders local note coverage and keeps the remote boundary explicit", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncCoverageCard
+        coverage={{
+          scope: "library",
+          knownBookCount: 285,
+          syncedBookCount: 282,
+          partialBookCount: 3,
+          localNoteCount: 10787,
+          retrievableNoteCount: 10787,
+          sourceCoverage: "partial",
+          lastSuccessfulSyncAt: "2026-09-05T10:20:00+08:00",
+          coverageRevision: "cov-20260905-001",
+          remoteCompleteness: "unknown",
+          indexState: {
+            lexical: "ready",
+            embedding: "notConfigured",
+            embeddingFreshness: "unknown"
+          },
+          syncState: {
+            section: "notes",
+            status: "success",
+            lastSuccessAt: "2026-09-05T10:20:00+08:00"
+          }
+        }}
+        loading={false}
+      />
+    );
+
+    expect(markup).toContain("笔记检索覆盖");
+    expect(markup).toContain("本地已保存 10,787 条笔记");
+    expect(markup).toContain("可检索 10,787 条");
+    expect(markup).toContain("部分书籍已同步");
+    expect(markup).toContain("词法检索已就绪");
+    expect(markup).toContain("未配置语义模型，可继续使用词法检索");
+    expect(markup).toContain("仅覆盖本地已同步数据，不会自动同步远端笔记");
+  });
+
+  it("explains that lexical retrieval remains available without embeddings", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncCoverageCard
+        coverage={{
+          scope: "book",
+          knownBookCount: 1,
+          syncedBookCount: 1,
+          partialBookCount: 0,
+          localNoteCount: 12,
+          retrievableNoteCount: 10,
+          sourceCoverage: "localSyncedOnly",
+          coverageRevision: "cov-book-1",
+          remoteCompleteness: "unknown",
+          indexState: {
+            lexical: "likeFallback",
+            embedding: "notConfigured",
+            embeddingFreshness: "unknown"
+          }
+        }}
+        loading={false}
+      />
+    );
+
+    expect(markup).toContain("词法检索可用（LIKE 回退）");
+    expect(markup).toContain("未配置语义模型，可继续使用词法检索");
+    expect(markup).toContain("本地已保存 12 条笔记");
+    expect(markup).toContain("可检索 10 条");
+  });
+
+  it("surfaces sync and semantic index failures without hiding coverage counts", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncCoverageCard
+        coverage={{
+          scope: "library",
+          knownBookCount: 2,
+          syncedBookCount: 1,
+          partialBookCount: 1,
+          localNoteCount: 8,
+          retrievableNoteCount: 8,
+          sourceCoverage: "partial",
+          coverageRevision: "cov-failed",
+          remoteCompleteness: "unknown",
+          indexState: {
+            lexical: "missing",
+            embedding: "failed",
+            embeddingFreshness: "stale"
+          },
+          syncState: {
+            section: "notes",
+            status: "failed",
+            lastAttemptAt: "2026-09-05T10:20:00+08:00",
+            errorMessage: "网络不可用"
+          }
+        }}
+        loading={false}
+      />
+    );
+
+    expect(markup).toContain("最近同步失败：网络不可用");
+    expect(markup).toContain("词法索引不可用");
+    expect(markup).toContain("语义索引失败");
+    expect(markup).toContain("本地已保存 8 条笔记");
+  });
+
+  it("renders loading and read errors as recoverable states", () => {
+    const loadingMarkup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncCoverageCard loading />
+    );
+    const errorMarkup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncCoverageCard loading={false} error="覆盖摘要暂时不可用" />
+    );
+
+    expect(loadingMarkup).toContain("正在读取本地笔记覆盖");
+    expect(errorMarkup).toContain("笔记覆盖暂不可用");
+    expect(errorMarkup).toContain("覆盖摘要暂时不可用");
+  });
+});
+
+describe("ReadingAssistantNoteSyncPrompt", () => {
+  it("offers an explicit confirmation boundary for local-only results", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncPrompt
+        action={{
+          scope: "library",
+          searchedBookCount: 2,
+          queryText: "主题",
+          mode: "lexical",
+          coverage: "exhaustiveMatch",
+          matchedItemCount: 0,
+          includedItemCount: 0,
+          truncated: false,
+          hasMore: false,
+          noteTypes: [],
+          items: []
+        }}
+      />
+    );
+
+    expect(markup).toContain("当前结果基于本地已同步笔记");
+    expect(markup).toContain("使用当前本地数据");
+    expect(markup).toContain("同步全部可访问笔记后重搜");
+  });
+
+  it("exposes distinct labels for syncing, indexing, searching and cancellation", () => {
+    const job = {
+      id: "job-1",
+      scope: "library" as const,
+      reason: "readingAssistantNoteSearch",
+      status: "cancel_requested" as const,
+      confirmedByUser: true,
+      willSearchAfterCompletion: true,
+      totalBooks: 8,
+      completedBooks: 3,
+      receivedNotes: 100,
+      committedNotes: 96,
+      failedBooks: 0,
+      createdAt: "100",
+      updatedAt: "110"
+    };
+
+    expect(getNoteSyncPromptStatusLabel("syncingNotes", job)).toContain("3/8");
+    expect(getNoteSyncPromptStatusLabel("updatingRetrievalIndex", job)).toContain("检索索引");
+    expect(getNoteSyncPromptStatusLabel("searchingLocalNotes", job)).toContain("重搜");
+    expect(getNoteSyncPromptStatusLabel("completed", job)).toContain("已停止");
+  });
+
+  it("does not present an unreliable page number as sync progress", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSyncPrompt
+        action={{
+          scope: "library",
+          searchedBookCount: 1,
+          queryText: "主题",
+          mode: "lexical",
+          coverage: "exhaustiveMatch",
+          matchedItemCount: 0,
+          includedItemCount: 0,
+          truncated: false,
+          hasMore: false,
+          noteTypes: [],
+          items: []
+        }}
+      />
+    );
+
+    expect(markup).not.toContain("第 0 页");
+  });
+});
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn()
@@ -397,7 +588,9 @@ describe("ReadingAssistantCategoryBooksAction", () => {
           queryText: "宽恕",
           mode: "lexical",
           coverage: "exhaustiveMatch",
+          availableItemCount: 4,
           matchedItemCount: 2,
+          matchedCountMeaning: "exactLexicalMatches",
           includedItemCount: 1,
           truncated: true,
           hasMore: false,
@@ -417,9 +610,56 @@ describe("ReadingAssistantCategoryBooksAction", () => {
 
     expect(markup).toContain("词面全部匹配");
     expect(markup).toContain("本次使用本地词法检索");
-    expect(markup).toContain("匹配 2 条 · 展示 1 条");
+    expect(markup).toContain("本地可检索 4 条 · 匹配 2 条 · 展示 1 条");
     expect(markup).toContain("第二章");
     expect(markup).toContain("开启原始笔记展示后可查看正文");
+  });
+
+  it("labels hybrid counts as candidates instead of complete matches", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSearchAction
+        action={{
+          scope: "library",
+          searchedBookCount: 3,
+          queryText: "理财",
+          mode: "hybrid",
+          coverage: "sampled",
+          availableItemCount: 10787,
+          matchedItemCount: 490,
+          matchedCountMeaning: "hybridCandidates",
+          includedItemCount: 0,
+          truncated: true,
+          hasMore: false,
+          noteTypes: ["highlight", "thought"],
+          items: []
+        }}
+      />
+    );
+
+    expect(markup).toContain("本地可检索 10787 条 · 候选 490 条 · 展示 0 条");
+  });
+
+  it("keeps legacy exhaustive lexical actions labeled as matches", () => {
+    const markup = renderToStaticMarkup(
+      <ReadingAssistantNoteSearchAction
+        action={{
+          scope: "book",
+          bookId: "book_1",
+          searchedBookCount: 1,
+          queryText: "宽恕",
+          mode: "lexical",
+          coverage: "exhaustiveMatch",
+          matchedItemCount: 2,
+          includedItemCount: 1,
+          truncated: true,
+          hasMore: false,
+          noteTypes: ["highlight"],
+          items: []
+        }}
+      />
+    );
+
+    expect(markup).toContain("词面全部匹配 · 词法检索 · 匹配 2 条 · 展示 1 条");
   });
 
   it("labels hybrid fallback note searches as local lexical retrieval", () => {

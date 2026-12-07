@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -211,6 +211,8 @@ type SettingsCategory = {
   icon: LucideIcon;
 };
 
+const useBrowserLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
+
 const WEREAD_SKILL_API_KEY_URL = "https://weread.qq.com/r/weread-skills";
 
 const NOTION_LOGICAL_FIELD_LABELS: Record<NotionLogicalField, string> = {
@@ -364,7 +366,7 @@ const settingsCategories: SettingsCategory[] = [
     label: "AI 设置",
     description: "Provider 和 Key",
     heroDescription:
-      "配置用于书籍复盘、阅读指南、统计复盘和选书决策的 Provider；只有主动生成时才会发送对应输入范围。",
+      "为书籍复盘、阅读指南、统计复盘和选书决策配置 AI。仅主动生成时发送所需输入。",
     icon: Bot,
   },
   {
@@ -553,9 +555,12 @@ export function SettingsPage({
   const [activeCategory, setActiveCategory] = useState<SettingsCategoryId>(
     preferredCategory ?? "account",
   );
+  const settingsContentRef = useRef<HTMLDivElement>(null);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [error, setError] = useState<string>();
   const lastToastErrorRef = useRef<string>();
+  const stateLoadInFlightRef = useRef(false);
+  const reloadAfterWriteRef = useRef(false);
   const { showToast } = useToast();
   const configuredImaAssetRoute =
     imaRouteScope === "default" ? undefined : imaAssetRoutes[imaRouteScope];
@@ -669,6 +674,12 @@ export function SettingsPage({
     setActiveCategory(preferredCategory);
   }, [open, preferredCategory]);
 
+  useBrowserLayoutEffect(() => {
+    if (open && settingsContentRef.current) {
+      settingsContentRef.current.scrollTop = 0;
+    }
+  }, [activeCategory, open]);
+
   useEffect(() => {
     if (!open || activeCategory !== "updates") {
       return;
@@ -721,22 +732,32 @@ export function SettingsPage({
     showToast({ message: error, tone: "error" });
   }, [error, showToast]);
 
-  async function loadState() {
+  async function loadState(afterWrite = false) {
+    if (stateLoadInFlightRef.current) {
+      // A write needs a fresh snapshot; reopening can reuse the current read.
+      if (afterWrite) {
+        reloadAfterWriteRef.current = true;
+      }
+      return;
+    }
+
+    stateLoadInFlightRef.current = true;
     setIsLoading(true);
     setError(undefined);
 
+    const requests = [
+      getSettingsState(),
+      getAiSettingsState(),
+      getReadingAssistantPreferences(),
+      getNotionStandardDatabaseProvisioning(),
+    ] as const;
+
     try {
-      const [
-        nextState,
-        nextAiState,
-        nextReadingAssistantPreferences,
-        nextNotionProvisioning,
-      ] = await Promise.all([
-        getSettingsState(),
-        getAiSettingsState(),
-        getReadingAssistantPreferences(),
-        getNotionStandardDatabaseProvisioning(),
-      ]);
+      const [nextState, nextAiState, nextReadingAssistantPreferences, nextNotionProvisioning] =
+        await Promise.all(requests);
+      if (reloadAfterWriteRef.current) {
+        return;
+      }
       setState(nextState);
       setAiState(nextAiState);
       setReadingAssistantPreferences(nextReadingAssistantPreferences);
@@ -773,9 +794,19 @@ export function SettingsPage({
       setWereadProxyInput(nextState.network.wereadProxyUrl ?? "");
       onCredentialChange(nextState.credential);
     } catch (loadError) {
-      setError(getCommandErrorMessage(loadError));
+      // Promise.all can reject while the other native reads are still running.
+      await Promise.allSettled(requests);
+      if (!reloadAfterWriteRef.current) {
+        setError(getCommandErrorMessage(loadError));
+      }
     } finally {
-      setIsLoading(false);
+      stateLoadInFlightRef.current = false;
+      if (reloadAfterWriteRef.current) {
+        reloadAfterWriteRef.current = false;
+        void loadState();
+      } else {
+        setIsLoading(false);
+      }
     }
   }
 
@@ -797,7 +828,7 @@ export function SettingsPage({
       );
       setApiKey("");
       showToast({ message: "API Key 已保存到本机安全存储。", tone: "success" });
-      void loadState();
+      void loadState(true);
     } catch (saveError) {
       setError(getCommandErrorMessage(saveError));
     } finally {
@@ -882,6 +913,20 @@ export function SettingsPage({
         presetId: aiProviderPresetId,
         responseFormatPolicy: aiResponseFormatPolicy,
       });
+      setAiState((current) =>
+        current
+          ? {
+              ...current,
+              credential: {
+                ...current.credential,
+                lastValidatedAt: validation.checkedAt,
+                lastValidationError: validation.isValid
+                  ? undefined
+                  : validation.message || "AI Provider 连通性测试失败。",
+              },
+            }
+          : current,
+      );
       if (!validation.isValid) {
         setError(validation.message || "AI Provider 连通性测试失败。");
         return;
@@ -892,7 +937,19 @@ export function SettingsPage({
         tone: "success",
       });
     } catch (testError) {
-      setError(getCommandErrorMessage(testError));
+      const message = getCommandErrorMessage(testError);
+      setAiState((current) =>
+        current
+          ? {
+              ...current,
+              credential: {
+                ...current.credential,
+                lastValidationError: message,
+              },
+            }
+          : current,
+      );
+      setError(message);
     } finally {
       setIsTestingAiConnection(false);
     }
@@ -1913,7 +1970,7 @@ export function SettingsPage({
         tone: report.wasCanceled || report.failed || report.partial ? "warning" : "success",
       });
       if (report.schemaUpgraded) {
-        void loadState();
+        void loadState(true);
       }
     } catch (runError) {
       setError(getCommandErrorMessage(runError));
@@ -2055,8 +2112,7 @@ export function SettingsPage({
         </button>
         <aside className="settings-modal-nav" aria-label="设置分类">
           <div className="settings-modal-nav-heading">
-            <p className="section-kicker">选项</p>
-            <h3>设置</h3>
+            <p>设置</p>
           </div>
           <nav>
             {settingsCategories.map((category) => {
@@ -2087,29 +2143,24 @@ export function SettingsPage({
           </nav>
         </aside>
 
-        <div className="settings-modal-content">
-          <section className="settings-hero">
-            <div>
-              <p className="section-kicker">本地设置</p>
-              <h3>{activeCategoryConfig.label}</h3>
-              <p>{activeCategoryConfig.heroDescription}</p>
-            </div>
-            <div className="settings-hero-actions">
-              <button
-                className="sync-button settings-refresh-button"
-                type="button"
-                onClick={() => void loadState()}
-                disabled={isLoading}
-              >
-                {isLoading ? (
-                  <Loader2 aria-hidden="true" size={16} className="spin" />
-                ) : (
-                  <RefreshCw aria-hidden="true" size={16} />
-                )}
-                刷新状态
-              </button>
-            </div>
-          </section>
+        <div className="settings-modal-content" ref={settingsContentRef}>
+          <header className="settings-hero">
+            <h2>{activeCategoryConfig.label}</h2>
+            <button
+              className="sync-button settings-refresh-button"
+              type="button"
+              onClick={() => void loadState()}
+              disabled={isLoading}
+            >
+              {isLoading ? (
+                <Loader2 aria-hidden="true" size={16} className="spin" />
+              ) : (
+                <RefreshCw aria-hidden="true" size={16} />
+              )}
+              刷新状态
+            </button>
+            <p>{activeCategoryConfig.heroDescription}</p>
+          </header>
 
           <div className="settings-main">
             {activeCategory === "account" ? (

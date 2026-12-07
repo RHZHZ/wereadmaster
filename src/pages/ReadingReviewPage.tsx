@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { formatDuration } from "../lib/formatters";
 import {
   AlertCircle,
   CalendarDays,
@@ -87,6 +88,7 @@ import {
 } from "./reading-stats-period";
 
 type ReadingReviewPageProps = {
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   cache: ReadingStatsCache;
   onCacheChange: (mode: ReadingStatsMode, response: ReadingStatsResponse) => void;
@@ -103,6 +105,7 @@ const periodOptions: Array<{ mode: ReadingStatsMode; label: string; description:
 type ReportImageActionResult = ReportImageExportResult | ImageArtifactDeliveryResult;
 
 export function ReadingReviewPage({
+  mobileNavigation,
   credentialStatus,
   cache,
   onCacheChange,
@@ -363,9 +366,9 @@ export function ReadingReviewPage({
   ]);
 
   return (
-    <section className="reading-review-page" aria-label="阅读复盘">
+    <section className="reading-review-page" aria-labelledby="reading-report-title">
       <ReviewHeroSection
-        activePeriod={activePeriod}
+        mobileNavigation={mobileNavigation}
         canGenerate={canGenerate}
         exportDisabled={
           !review || isLoadingReviewCache || status === "generating"
@@ -373,36 +376,34 @@ export function ReadingReviewPage({
         hasReview={Boolean(review)}
         isLoadingReviewCache={isLoadingReviewCache}
         isSyncing={isSyncing}
-        review={review}
+        showSync={hasCredential && (hasStatsData || isLoadingStats)}
         reportActionLabel={activePeriod.mode === "overall" ? "生成全部历史报告" : "生成报告图片"}
         reportDisabled={Boolean(activeReportDisabledReason) || isLoadingStats}
         reportDisabledReason={activeReportDisabledReason}
-        stats={stats}
         status={status}
         statusMeta={statusMeta}
-        syncDisabled={!hasCredential || isSyncing}
         onExport={() => setIsAssetExportOpen(true)}
-        onGenerate={() => void handleGenerate(false)}
+        onGenerate={() => void handleGenerate(Boolean(review))}
         onOpenReport={handleOpenReport}
-        onRegenerate={() => void handleGenerate(true)}
         onSyncStats={() => void handleSyncStats()}
       />
 
-      <ReadingStatsPeriodNavigator
-        activePeriod={activePeriod}
-        anchorAriaLabel="复盘时间锚点"
-        anchorDescription={describeReviewAnchor(activePeriod.mode)}
-        canStepForward={canStepForward}
-        drillAriaLabel="复盘下钻入口"
-        drillLabels={{ overall: "历史年份", nested: "本年各月" }}
-        drillPeriods={drillPeriods}
-        periodOptions={periodOptions}
-        tabsAriaLabel="复盘周期"
-        onDrillPeriod={handleDrillPeriod}
-        onModeChange={handleModeChange}
-        onOpenJumpPicker={() => setIsJumpPickerOpen(true)}
-        onShiftPeriod={handleShiftPeriod}
-      />
+      <div className="stats-period-toolbar">
+        <ReadingStatsPeriodNavigator
+          activePeriod={activePeriod}
+          anchorAriaLabel="复盘时间锚点"
+          canStepForward={canStepForward}
+          drillAriaLabel="复盘下钻入口"
+          drillLabels={{ overall: "历史年份", nested: "本年各月" }}
+          drillPeriods={drillPeriods}
+          periodOptions={periodOptions}
+          tabsAriaLabel="复盘周期"
+          onDrillPeriod={handleDrillPeriod}
+          onModeChange={handleModeChange}
+          onOpenJumpPicker={() => setIsJumpPickerOpen(true)}
+          onShiftPeriod={handleShiftPeriod}
+        />
+      </div>
       <ReadingStatsPeriodJumpPicker
         activePeriod={activePeriod}
         cache={cache}
@@ -508,26 +509,35 @@ export function ReadingReviewPage({
           <CalendarDays aria-hidden="true" size={28} />
           <h3>还没有可复盘的数据</h3>
           <p>先同步当前周期统计；后续可以从总计继续下钻到年份和月份生成对应复盘。</p>
-          <button
-            className="secondary-action"
-            type="button"
-            onClick={() => void handleSyncStats()}
-            disabled={!hasCredential || isSyncing}
-          >
-            {isSyncing ? "同步中" : "同步统计"}
-          </button>
+          {hasCredential ? (
+            <button className="secondary-action" type="button" onClick={() => void handleSyncStats()} disabled={isSyncing}>
+              {isSyncing ? "同步中" : "同步统计"}
+            </button>
+          ) : !isPreviewReadonly && status !== "setup-required" ? (
+            <button className="secondary-action" type="button" onClick={() => onOpenSettings("account")}>
+              去设置连接
+            </button>
+          ) : null}
         </section>
       ) : null}
 
-      {stats ? (
-        <>
-          <ReviewMetricSection
-            activeMode={activePeriod.mode}
-            peakBucket={peakBucket}
-            stats={stats}
-            topCategory={topCategory}
-          />
+      {review ? (
+        <div className="review-findings">
+          <section className="review-panel review-summary-panel" aria-labelledby="review-summary-title">
+            <h3 id="review-summary-title">复盘结论</h3>
+            <p>{review.overview}</p>
+          </section>
+          <ReviewActionsSection items={review.nextActions} />
+        </div>
+      ) : !isLoadingStats && !isLoadingReviewCache && hasStatsData ? (
+        <section className="review-panel review-summary-panel" aria-labelledby="review-summary-title">
+          <h3 id="review-summary-title">还没有本周期的阅读复盘</h3>
+          <p>下方仍可查看本地数据分析。手动生成复盘后，这里会显示结论与行动建议。</p>
+        </section>
+      ) : null}
 
+      {stats && (hasStatsData || review) ? (
+        <>
           <section className="review-layout">
             <div className="review-column review-column--left">
               <ReviewTimelineSection
@@ -537,7 +547,6 @@ export function ReadingReviewPage({
                 timelineInsights={timelineInsights}
                 buckets={stats.buckets}
               />
-              <ReviewProfileSection persona={readingPersona} />
             </div>
 
             <div className="review-column review-column--right">
@@ -547,10 +556,21 @@ export function ReadingReviewPage({
               />
               <ReviewFocusBooksSection aiItems={review?.focusItems ?? []} items={stats.longestItems} />
             </div>
-
-            <ReviewActionsSection items={review?.nextActions ?? []} />
           </section>
 
+          <ReviewProfileSection persona={readingPersona} />
+          <section className="review-data-context" aria-labelledby="review-data-title">
+            <div className="review-data-heading">
+              <h3 id="review-data-title">数据依据</h3>
+              <span>总阅读／收听时长：{formatDuration(stats.totalReadTimeSeconds)}</span>
+            </div>
+            <ReviewMetricSection
+              activeMode={activePeriod.mode}
+              peakBucket={peakBucket}
+              stats={stats}
+              topCategory={topCategory}
+            />
+          </section>
           <ReviewMetaSection review={review} reviewResponse={reviewResponse} stats={stats} />
         </>
       ) : null}
@@ -846,22 +866,6 @@ export function ReadingReviewPage({
       tone: "success"
     });
   }
-}
-
-function describeReviewAnchor(mode: ReadingStatsMode): string {
-  if (mode === "overall") {
-    return "先看长期画像，再继续进入具体年份和月份生成对应复盘。";
-  }
-
-  if (mode === "annually") {
-    return "年度复盘适合先看全年结论，再点进月份核对峰值来源。";
-  }
-
-  if (mode === "monthly") {
-    return "月度复盘适合和相邻月份对照，确认节奏变化是否持续。";
-  }
-
-  return "周度复盘更适合快速检查短周期状态。";
 }
 
 function resolveReportDataCompleteness(

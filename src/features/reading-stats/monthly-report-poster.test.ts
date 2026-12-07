@@ -325,6 +325,25 @@ describe("buildMonthlyReportPosterData", () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:poster");
   });
 
+  it.each([
+    ["portrait", downloadMonthlyReportPoster, 1],
+    ["wide", downloadMonthlyReportWideReport, 1],
+    ["story cover", (data: ReturnType<typeof buildMonthlyReportPosterData>) => downloadMonthlyReportStoryPage(data, 0), 1],
+    ["all story pages", downloadMonthlyReportStoryPages, 6]
+  ] as const)("still exports %s text and metrics when all decoration fails", async (_label, download, pageCount) => {
+    globalThis.Image = class {
+      onerror: (() => void) | null = null;
+      set src(_value: string) { queueMicrotask(() => this.onerror?.()); }
+    } as unknown as typeof Image;
+    const data = buildMonthlyReportPosterData(stats, buildReadingStatsPeriod("monthly", stats.baseTime));
+
+    await download(data);
+
+    expect(anchorClickSpy).toHaveBeenCalledTimes(pageCount);
+    expect(mockCanvasContext.drawImage).not.toHaveBeenCalled();
+    expect(mockCanvasContext.fillText).toHaveBeenCalled();
+  });
+
   it("shares the poster when the environment supports image sharing", async () => {
     installNavigatorMock({
       share: vi.fn().mockResolvedValue(undefined),
@@ -363,7 +382,7 @@ describe("buildMonthlyReportPosterData", () => {
     expect(anchorClickSpy).toHaveBeenCalledTimes(1);
     expect(anchorRemoveSpy).toHaveBeenCalledTimes(1);
     expect(appendSpy).toHaveBeenCalledTimes(1);
-    expect(mockCanvasContext.drawImage).toHaveBeenCalledTimes(2);
+    expect(mockCanvasContext.drawImage).toHaveBeenCalledTimes(3);
     expect(createdAnchor.download).toBe(`${data.fileName}-16-9报告.png`);
     expect(createdAnchor.href).toBe("blob:poster");
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:poster");

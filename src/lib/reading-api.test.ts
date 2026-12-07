@@ -52,6 +52,10 @@ import {
   getNotionStandardDatabaseProvisioning,
   listenNotionCoverBackfillProgress,
   getNotebookOverview,
+  getReadingAssistantNoteSyncCoverage,
+  startNoteSync,
+  getNoteSyncJob,
+  cancelNoteSync,
   getPublicReviews,
   getReadReviews,
   getReadingAssistantThread,
@@ -248,6 +252,106 @@ describe("Ima 导出 API", () => {
       canAttemptWrite,
       publishToKnowledgeBase: false
     });
+  });
+});
+
+describe("笔记同步 API", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+    vi.stubGlobal("__TAURI__", {});
+  });
+
+  test("routes confirmed start, progress lookup, and cancel without losing task state", async () => {
+    invokeMock
+      .mockResolvedValueOnce({
+        created: true,
+        job: {
+          id: "job-1",
+          accountScope: "weread:hash",
+          scope: "library",
+          requestedBookId: null,
+          reason: "searchRequestedFreshData",
+          status: "queued",
+          confirmedByUser: true,
+          willSearchAfterCompletion: true,
+          totalBooks: 2,
+          completedBooks: 0,
+          receivedNotes: 0,
+          committedNotes: 0,
+          failedBooks: 0,
+          coverageRevision: null,
+          errorCode: null,
+          errorMessage: null,
+          cancelRequestedAt: null,
+          createdAt: "100",
+          updatedAt: "100",
+          finishedAt: null
+        }
+      })
+      .mockResolvedValueOnce({
+        job: {
+          id: "job-1",
+          accountScope: "weread:hash",
+          scope: "library",
+          reason: "searchRequestedFreshData",
+          status: "running",
+          confirmedByUser: true,
+          willSearchAfterCompletion: true,
+          totalBooks: 2,
+          completedBooks: 1,
+          receivedNotes: 12,
+          committedNotes: 12,
+          failedBooks: 0,
+          createdAt: "100",
+          updatedAt: "110"
+        },
+        books: [
+          {
+            bookId: "book-1",
+            title: "第一本",
+            status: "completed",
+            pageIndex: 1,
+            receivedNotes: 12,
+            committedNotes: 12,
+            updatedAt: "110"
+          }
+        ]
+      })
+      .mockResolvedValueOnce({ accepted: true, jobId: "job-1", status: "cancel_requested" });
+
+    await expect(
+      startNoteSync({
+        scope: "library",
+        reason: "searchRequestedFreshData",
+        confirmedByUser: true,
+        willSearchAfterCompletion: true
+      })
+    ).resolves.toMatchObject({
+      created: true,
+      job: { id: "job-1", status: "queued", totalBooks: 2 }
+    });
+
+    await expect(getNoteSyncJob("job-1")).resolves.toMatchObject({
+      job: { status: "running", completedBooks: 1, committedNotes: 12 },
+      books: [{ bookId: "book-1", committedNotes: 12 }]
+    });
+
+    await expect(cancelNoteSync("job-1")).resolves.toEqual({
+      accepted: true,
+      jobId: "job-1",
+      status: "cancel_requested"
+    });
+
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "start_note_sync", {
+      request: {
+        scope: "library",
+        reason: "searchRequestedFreshData",
+        confirmedByUser: true,
+        willSearchAfterCompletion: true
+      }
+    });
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "get_note_sync_job", { jobId: "job-1" });
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "cancel_note_sync", { jobId: "job-1" });
   });
 });
 
@@ -1117,6 +1221,7 @@ describe("settings export directory API", () => {
       mode: "likeFallback",
       coverage: "exhaustiveMatch",
       matchedItemCount: 2,
+      matchedCountMeaning: "exactLexicalMatches",
       includedItemCount: 2,
       truncated: true,
       hasMore: true,
@@ -1154,6 +1259,7 @@ describe("settings export directory API", () => {
       mode: "likeFallback",
       coverage: "exhaustiveMatch",
       matchedItemCount: 2,
+      matchedCountMeaning: "exactLexicalMatches",
       includedItemCount: 1,
       truncated: true,
       hasMore: true,
@@ -1203,6 +1309,63 @@ describe("settings export directory API", () => {
     });
   });
 
+  test("reading assistant preserves explicit sync coverage metadata", async () => {
+    vi.stubGlobal("__TAURI__", {});
+    invokeMock.mockResolvedValue({
+      scope: "library",
+      searchedBookCount: 2,
+      queryText: "主题",
+      mode: "lexical",
+      coverage: "exhaustiveMatch",
+      matchedItemCount: 1,
+      includedItemCount: 1,
+      truncated: false,
+      hasMore: false,
+      noteTypes: ["highlight"],
+      items: [],
+      syncCoverage: "partial",
+      coverageRevision: "notes-200",
+      searchCorpusRevision: "notes-200",
+      lastSyncAt: "200"
+    });
+
+    await expect(searchReadingAssistantNotes({ scope: "library", query: "主题" })).resolves.toMatchObject({
+      syncCoverage: "partial",
+      coverageRevision: "notes-200",
+      searchCorpusRevision: "notes-200",
+      lastSyncAt: "200"
+    });
+  });
+
+  test("reading assistant maps note search count semantics and local availability", async () => {
+    vi.stubGlobal("__TAURI__", {});
+    invokeMock.mockResolvedValue({
+      scope: "library",
+      searchedBookCount: 3,
+      queryText: "消费主义焦虑",
+      mode: "hybrid",
+      coverage: "sampled",
+      availableItemCount: 10787,
+      matchedItemCount: 490,
+      matchedCountMeaning: "hybridCandidates",
+      includedItemCount: 20,
+      truncated: true,
+      hasMore: false,
+      noteTypes: ["highlight", "thought"],
+      items: []
+    });
+
+    await expect(
+      searchReadingAssistantNotes({ scope: "library", query: "消费主义焦虑" })
+    ).resolves.toMatchObject({
+      scope: "library",
+      availableItemCount: 10787,
+      matchedItemCount: 490,
+      matchedCountMeaning: "hybridCandidates",
+      includedItemCount: 0
+    });
+  });
+
   test("reading assistant maps structured retrieval diagnostics", async () => {
     vi.stubGlobal("__TAURI__", {});
     invokeMock.mockResolvedValue({
@@ -1221,6 +1384,7 @@ describe("settings export directory API", () => {
         strategy: "hybridFallback",
         availableItemCount: 12,
         matchedItemCount: 2,
+        matchedCountMeaning: "lexicalCandidates",
         includedItemCount: 2,
         coverage: "sampled",
         indexStatus: "ready",
@@ -1237,8 +1401,122 @@ describe("settings export directory API", () => {
         scope: "library",
         strategy: "hybridFallback",
         availableItemCount: 12,
+        matchedCountMeaning: "lexicalCandidates",
         reason: "embeddingQueryFailed"
       }
+    });
+  });
+
+  test("reading assistant reads local note sync coverage without starting a sync", async () => {
+    vi.stubGlobal("__TAURI__", {});
+    invokeMock.mockResolvedValue({
+      scope: "library",
+      knownBookCount: 285,
+      syncedBookCount: 282,
+      partialBookCount: 3,
+      localNoteCount: 10787,
+      retrievableNoteCount: 10787,
+      sourceCoverage: "partial",
+      lastSuccessfulSyncAt: "2026-09-05T10:20:00+08:00",
+      coverageRevision: "cov-20260905-001",
+      remoteCompleteness: "unknown",
+      indexState: {
+        lexical: "ready",
+        embedding: "notConfigured",
+        embeddingFreshness: "unknown"
+      },
+      syncState: {
+        section: "notes",
+        status: "success",
+        lastSuccessAt: "2026-09-05T10:20:00+08:00",
+        lastAttemptAt: "2026-09-05T10:20:00+08:00"
+      }
+    });
+
+    await expect(getReadingAssistantNoteSyncCoverage("library")).resolves.toEqual({
+      scope: "library",
+      knownBookCount: 285,
+      syncedBookCount: 282,
+      partialBookCount: 3,
+      localNoteCount: 10787,
+      retrievableNoteCount: 10787,
+      sourceCoverage: "partial",
+      lastSuccessfulSyncAt: "2026-09-05T10:20:00+08:00",
+      coverageRevision: "cov-20260905-001",
+      remoteCompleteness: "unknown",
+      indexState: {
+        lexical: "ready",
+        embedding: "notConfigured",
+        embeddingFreshness: "unknown"
+      },
+      syncState: {
+        section: "notes",
+        status: "success",
+        lastSuccessAt: "2026-09-05T10:20:00+08:00",
+        lastAttemptAt: "2026-09-05T10:20:00+08:00",
+        errorCode: undefined,
+        errorMessage: undefined
+      }
+    });
+    expect(invokeMock).toHaveBeenCalledWith("get_note_sync_coverage", { scope: "library" });
+  });
+
+  test("reading assistant safely normalizes incomplete note sync coverage", async () => {
+    vi.stubGlobal("__TAURI__", {});
+    invokeMock.mockResolvedValue({
+      scope: "future-scope",
+      knownBookCount: -1,
+      coverageRevision: "cov-legacy"
+    });
+
+    await expect(getReadingAssistantNoteSyncCoverage("book", "book_1")).rejects.toThrow(
+      "本地笔记覆盖摘要返回了无效结果。"
+    );
+
+    invokeMock.mockResolvedValue({
+      scope: "book",
+      coverageRevision: "cov-legacy",
+      knownBookCount: "bad",
+      indexState: { lexical: "future", embedding: "future", embeddingFreshness: "future" }
+    });
+    await expect(getReadingAssistantNoteSyncCoverage("book", "book_1")).resolves.toMatchObject({
+      scope: "book",
+      knownBookCount: 0,
+      sourceCoverage: "unknown",
+      remoteCompleteness: "unknown",
+      indexState: {
+        lexical: "missing",
+        embedding: "notConfigured",
+        embeddingFreshness: "unknown"
+      }
+    });
+    expect(invokeMock).toHaveBeenLastCalledWith("get_note_sync_coverage", {
+      scope: "book",
+      bookId: "book_1"
+    });
+  });
+
+  test("normalizes the backend book coverage key to the public book scope", async () => {
+    vi.stubGlobal("__TAURI__", {});
+    invokeMock.mockResolvedValue({
+      scope: "book:book_1",
+      coverageRevision: "cov-book-1",
+      knownBookCount: 1,
+      syncedBookCount: 1,
+      localNoteCount: 12,
+      retrievableNoteCount: 12,
+      sourceCoverage: "localSyncedOnly",
+      remoteCompleteness: "unknown",
+      indexState: {
+        lexical: "ready",
+        embedding: "notConfigured",
+        embeddingFreshness: "unknown"
+      }
+    });
+
+    await expect(getReadingAssistantNoteSyncCoverage("book", "book_1")).resolves.toMatchObject({
+      scope: "book",
+      localNoteCount: 12
     });
   });
 

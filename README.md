@@ -87,13 +87,14 @@ WxReadMaster 是一个本地优先的个人阅读管理工作台。它可以接�
 | 文档导出与本地备份 | 支持 Markdown、Obsidian、Notion；IMA 按预览边界 | 按移动端能力 | 不支持本地写操作 |
 | 应用更新 | 应用内更新或下载安装包 | 下载 APK 后按系统安装 | 不适用 |
 
-## v1.0.23 重点
+## v1.0.24 重点
 
-- 修复 Windows 更新后启动数秒即闪退的问题。
-- Windows 发布构建固定使用经过验证的 Rust `1.99.1` 工具链，避免工具链与依赖组合产生不兼容的系统导入。
-- 延续微信读书 Skill `1.0.6` 适配与升级通知不中断同步的行为。
+- 精修桌面总览、书架、笔记、统计、阅读复盘、发现、阅读指南和多个二级弹窗，统一交互与视觉层级。
+- 新增桌面全局找书，可搜索本地图书及已载入的微信书架电子书；不主动同步，也不搜索笔记正文。
+- 阅读助手新增用户确认后同步微信读书笔记、查看进度/覆盖状态、取消任务并更新本地检索索引的流程。
+- 修复 AI Provider 连通性测试状态展示，并改进 Android 图片分享缓存隔离与相册保存错误处理。
 
-完整变化见 [v1.0.23 Release Notes](docs/release-notes-v1.0.23.json)。
+完整变化见 [v1.0.24 Release Notes](docs/release-notes-v1.0.24.json)。
 
 > IMA 导出已提供新版本入口和用户教程，但真实服务、权限、版本兼容和 Android 全链路仍需按发布门禁完成验收；在验收收敛前，请将 IMA 视为预览能力，不作为无条件稳定发布承诺。
 
@@ -159,7 +160,7 @@ cargo test --lib
 ## 文档入口
 
 - [用户指南](docs/user-guide.md)：按任务查找安装、同步、阅读、成果、导出、备份和排障步骤。
-- [v1.0.23 Release Notes](docs/release-notes-v1.0.23.json)：版本变化、隐私和兼容边界。
+- [v1.0.24 Release Notes](docs/release-notes-v1.0.24.json)：版本变化、隐私和兼容边界。
 - [产品术语表](docs/GLOSSARY.md)：现行页面文案和产品命名。
 - [GitHub Releases 更新说明](docs/github-release-updates.md)：应用更新说明。
 - [docs 目录](docs/)：设计、验收和维护资料。

@@ -1,137 +1,93 @@
+import type { ReactNode } from "react";
 import { Database, Download, Loader2, RefreshCw, Share2 } from "lucide-react";
-import { formatDuration } from "../../../lib/formatters";
-import type { ReadingStatsAiReview, ReadingStats } from "../../../lib/types";
-import {
-  formatReadingStatsPeriodMetricLabel,
-  formatReadingStatsPeriodTitle,
-  type ReadingStatsPeriod
-} from "../../../pages/reading-stats-period";
 import type { ReviewStatus } from "../review-page-helpers";
 
 type ReviewHeroSectionProps = {
-  activePeriod: ReadingStatsPeriod;
+  mobileNavigation?: ReactNode;
   canGenerate: boolean;
   exportDisabled: boolean;
   hasReview: boolean;
   isLoadingReviewCache: boolean;
   isSyncing: boolean;
-  review?: ReadingStatsAiReview;
-  stats?: ReadingStats;
+  showSync: boolean;
   status: ReviewStatus;
   statusMeta: { label: string; tone: "warning" | "neutral" | "success" };
   reportActionLabel: string;
   reportDisabled: boolean;
   reportDisabledReason?: string;
-  syncDisabled: boolean;
   onExport: () => void;
   onGenerate: () => void;
   onOpenReport: () => void;
-  onRegenerate: () => void;
   onSyncStats: () => void;
 };
 
 export function ReviewHeroSection({
-  activePeriod,
+  mobileNavigation,
   canGenerate,
   exportDisabled,
   hasReview,
   isLoadingReviewCache,
   isSyncing,
-  review,
-  stats,
+  showSync,
   status,
   statusMeta,
   reportActionLabel,
   reportDisabled,
   reportDisabledReason,
-  syncDisabled,
   onExport,
   onGenerate,
   onOpenReport,
-  onRegenerate,
   onSyncStats
 }: ReviewHeroSectionProps) {
+  const isBusy = status === "generating" || isLoadingReviewCache;
+  const generateLabel = status === "generating"
+    ? "生成中"
+    : isLoadingReviewCache
+      ? "读取缓存中"
+      : hasReview ? "重新生成" : "生成复盘";
+
   return (
-    <section className="review-cover-card">
-      <div className="review-cover-main">
-        <p className="section-kicker">AI 阅读体检报告</p>
-        <h3>{formatReadingStatsPeriodTitle(activePeriod, "review")}</h3>
-        <p>
-          {review?.overview ??
-            "把结构化统计转成可行动的复盘报告，并支持在总计、年份、月份之间继续下钻。"}
-        </p>
-        <div className="review-cover-actions" aria-label="阅读复盘操作">
-          <div className="review-cover-action-group" aria-label="复盘生成">
-            <button
-              className="review-action-button review-action-button--primary"
-              type="button"
-              onClick={onGenerate}
-              disabled={!canGenerate || hasReview}
-            >
-              {status === "generating" || isLoadingReviewCache ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <Database aria-hidden="true" size={18} />
-              )}
-              {status === "generating"
-                ? "生成中"
-                : isLoadingReviewCache
-                  ? "读取缓存中"
-                  : "生成复盘"}
-            </button>
-            <button
-              className="review-action-button review-action-button--secondary"
-              type="button"
-              onClick={onOpenReport}
-              disabled={reportDisabled}
-              title={reportDisabledReason}
-            >
-              <Share2 aria-hidden="true" size={18} />
-              {reportActionLabel}
-            </button>
-            <button
-              className="review-action-button review-action-button--secondary"
-              type="button"
-              onClick={onRegenerate}
-              disabled={!canGenerate || !hasReview}
-            >
-              <RefreshCw aria-hidden="true" size={18} />
-              重新生成
-            </button>
-          </div>
-          <div className="review-cover-action-group review-cover-action-group--utility" aria-label="数据与导出">
-            <button
-              className="review-action-button review-action-button--ghost"
-              type="button"
-              onClick={onSyncStats}
-              disabled={syncDisabled}
-            >
-              {isSyncing ? (
-                <Loader2 aria-hidden="true" size={16} className="spin" />
-              ) : (
-                <RefreshCw aria-hidden="true" size={16} />
-              )}
-              {isSyncing ? "同步中" : "同步统计"}
-            </button>
-            <button
-              className="review-action-button review-action-button--secondary"
-              type="button"
-              onClick={onExport}
-              disabled={exportDisabled}
-            >
-              <Download aria-hidden="true" size={18} />
-              导出报告
-            </button>
-          </div>
-        </div>
+    <header className="review-page-header browse-page-header">
+      <div className="browse-page-heading">
+        {mobileNavigation}
+        <h2 id="reading-report-title">阅读报告</h2>
       </div>
-      <div className="review-cover-side">
-        <span className={`ai-summary-badge ai-summary-badge--${statusMeta.tone}`}>
-          {statusMeta.label}
-        </span>
-        <strong>{formatDuration(stats?.totalReadTimeSeconds)}</strong>
-        <small>{formatReadingStatsPeriodMetricLabel(activePeriod)}总阅读/收听时长</small>
+      <div className="review-page-actions" role="group" aria-label="阅读复盘操作">
+        <button
+          className={`review-action-button review-action-button--${hasReview ? "secondary" : "primary"}`}
+          type="button"
+          onClick={onGenerate}
+          disabled={!canGenerate || isBusy}
+        >
+          {isBusy ? <Loader2 aria-hidden="true" size={18} className="spin" /> : hasReview
+            ? <RefreshCw aria-hidden="true" size={18} /> : <Database aria-hidden="true" size={18} />}
+          {generateLabel}
+        </button>
+        <button
+          className={`review-action-button review-action-button--${hasReview ? "primary" : "secondary"}`}
+          type="button"
+          onClick={onOpenReport}
+          disabled={reportDisabled}
+          aria-describedby={reportDisabledReason ? "review-report-availability" : undefined}
+        >
+          <Share2 aria-hidden="true" size={18} />
+          {reportActionLabel}
+        </button>
+        <button className="review-action-button review-action-button--secondary" type="button" onClick={onExport} disabled={exportDisabled}>
+          <Download aria-hidden="true" size={18} />
+          导出报告
+        </button>
+        {showSync ? (
+          <button className="review-action-button review-action-button--ghost" type="button" onClick={onSyncStats} disabled={isSyncing}>
+            {isSyncing ? <Loader2 aria-hidden="true" size={16} className="spin" /> : <RefreshCw aria-hidden="true" size={16} />}
+            {isSyncing ? "同步中" : "同步统计"}
+          </button>
+        ) : null}
       </div>
-    </section>
+      <div className="review-page-status" role="status">
+        <span className={`ai-summary-badge ai-summary-badge--${statusMeta.tone}`}>{statusMeta.label}</span>
+        {reportDisabledReason ? <small id="review-report-availability">{reportDisabledReason}</small> : null}
+      </div>
+    </header>
   );
 }

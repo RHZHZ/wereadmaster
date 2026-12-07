@@ -41,8 +41,8 @@ pub fn choose_local_book_file(app: AppHandle) -> Result<Option<String>, AppComma
 }
 
 #[tauri::command]
-pub fn list_local_books(app: AppHandle) -> Result<Vec<LocalBookRecord>, AppCommandError> {
-    LocalBooksService::new(app).list_books().map_err(Into::into)
+pub async fn list_local_books(app: AppHandle) -> Result<Vec<LocalBookRecord>, AppCommandError> {
+    run_blocking(move || LocalBooksService::new(app).list_books()).await
 }
 
 #[tauri::command]

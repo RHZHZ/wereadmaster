@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-start-note-sync"
+description = "Enables the start_note_sync command without any pre-configured scope."
+commands.allow = ["start_note_sync"]
+
+[[permission]]
+identifier = "deny-start-note-sync"
+description = "Denies the start_note_sync command without any pre-configured scope."
+commands.deny = ["start_note_sync"]

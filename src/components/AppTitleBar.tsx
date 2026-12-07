@@ -40,7 +40,7 @@ export function AppTitleBar() {
         }}
       >
         <BookOpen aria-hidden="true" size={15} />
-        <span>个人阅读管理</span>
+        <span>WxReadMaster</span>
       </div>
       <div className="app-window-controls">
         <button type="button" aria-label="最小化窗口" onClick={() => handleWindowAction("minimize")}>

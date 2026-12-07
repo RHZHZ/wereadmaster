@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { BookOpen, ChevronRight, Loader2, MoreHorizontal, Sparkles } from "lucide-react";
 import { DiscoveryBookCard, DiscoveryLoading } from "./SearchResults";
 import type { Recommendation } from "../lib/types";
@@ -13,6 +13,7 @@ type RecommendationListProps = {
   hasMore: boolean;
   emptyTitle: string;
   emptyDescription: string;
+  headingAction?: ReactNode;
   notice?: string;
   guideItems?: string[];
   maxVisible?: number;
@@ -38,6 +39,7 @@ export function RecommendationList({
   hasMore,
   emptyTitle,
   emptyDescription,
+  headingAction,
   notice,
   guideItems,
   maxVisible,
@@ -57,7 +59,8 @@ export function RecommendationList({
   const visibleBooks = canExpand && maxVisible ? books.slice(0, maxVisible) : books;
   const canLoadMore = hasMore || canExpand;
 
-  if (isLoading && books.length === 0) {
+  const isInitialLoading = isLoading && books.length === 0;
+  if (isInitialLoading && !headingAction) {
     return <DiscoveryLoading label={title} />;
   }
 
@@ -74,12 +77,12 @@ export function RecommendationList({
           <h3>{title}</h3>
           <p>{description}</p>
         </div>
-        {books.length > 0 ? <span>{books.length} 本</span> : null}
+        {headingAction ?? (books.length > 0 ? <span>{books.length} 本</span> : null)}
       </div>
 
       {notice ? <p className="recommendation-notice">{notice}</p> : null}
 
-      {books.length === 0 ? (
+      {isInitialLoading ? <DiscoveryLoading label={title} /> : books.length === 0 ? (
         guideItems && guideItems.length > 0 ? (
           <section className="discovery-empty discovery-empty--compact discovery-empty--guide">
             <Sparkles aria-hidden="true" size={24} />
@@ -135,7 +138,7 @@ export function RecommendationList({
           className={compact ? "text-button discovery-load-more discovery-load-more--quiet" : "secondary-action discovery-load-more"}
           type="button"
           onClick={canExpand ? () => setIsExpanded(true) : onLoadMore}
-          disabled={isLoadingMore}
+          disabled={isLoading || isLoadingMore}
         >
           {isLoadingMore ? (
             <Loader2 aria-hidden="true" size={18} className="spin" />

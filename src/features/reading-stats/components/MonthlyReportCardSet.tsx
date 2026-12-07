@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import monthlyReportArchSceneSrc from "../../../assets/generated/monthly-report-arch-scene.png";
+import monthlyReportArchSceneSrc from "../../../assets/visuals/paper-study/report-arch.webp";
 import { PersonaIllustration } from "../../../components/PersonaIllustration";
 import { getPersonaVisual } from "../../../lib/persona-visuals";
 import {
@@ -197,7 +197,7 @@ function CoverPage({ context, data }: { context: MonthlyReportStoryContext; data
       </div>
       <div className="monthly-report-story-visual" aria-hidden="true">
         <img src={monthlyReportArchSceneSrc} alt="" draggable={false} />
-        <PersonaIllustration visual={context.visual} />
+        <PersonaIllustration visual={context.visual} variant="story" />
       </div>
       <section className="monthly-report-story-conclusion">
         <strong>

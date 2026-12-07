@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-note-sync-job"
+description = "Enables the get_note_sync_job command without any pre-configured scope."
+commands.allow = ["get_note_sync_job"]
+
+[[permission]]
+identifier = "deny-get-note-sync-job"
+description = "Denies the get_note_sync_job command without any pre-configured scope."
+commands.deny = ["get_note_sync_job"]

@@ -381,6 +381,12 @@
           "markdownDescription": "Enables the cancel_embedding_index command without any pre-configured scope."
         },
         {
+          "description": "Enables the cancel_note_sync command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-cancel-note-sync",
+          "markdownDescription": "Enables the cancel_note_sync command without any pre-configured scope."
+        },
+        {
           "description": "Enables the cancel_note_synthesis command without any pre-configured scope.",
           "type": "string",
           "const": "allow-cancel-note-synthesis",
@@ -715,6 +721,18 @@
           "type": "string",
           "const": "allow-get-local-reading-progress",
           "markdownDescription": "Enables the get_local_reading_progress command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_note_sync_coverage command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-note-sync-coverage",
+          "markdownDescription": "Enables the get_note_sync_coverage command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the get_note_sync_job command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-get-note-sync-job",
+          "markdownDescription": "Enables the get_note_sync_job command without any pre-configured scope."
         },
         {
           "description": "Enables the get_note_synthesis_job command without any pre-configured scope.",
@@ -1125,6 +1143,12 @@
           "markdownDescription": "Enables the start_embedding_index command without any pre-configured scope."
         },
         {
+          "description": "Enables the start_note_sync command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-start-note-sync",
+          "markdownDescription": "Enables the start_note_sync command without any pre-configured scope."
+        },
+        {
           "description": "Enables the start_note_synthesis command without any pre-configured scope.",
           "type": "string",
           "const": "allow-start-note-synthesis",
@@ -1237,6 +1261,12 @@
           "type": "string",
           "const": "deny-cancel-embedding-index",
           "markdownDescription": "Denies the cancel_embedding_index command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the cancel_note_sync command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-cancel-note-sync",
+          "markdownDescription": "Denies the cancel_note_sync command without any pre-configured scope."
         },
         {
           "description": "Denies the cancel_note_synthesis command without any pre-configured scope.",
@@ -1573,6 +1603,18 @@
           "type": "string",
           "const": "deny-get-local-reading-progress",
           "markdownDescription": "Denies the get_local_reading_progress command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_note_sync_coverage command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-note-sync-coverage",
+          "markdownDescription": "Denies the get_note_sync_coverage command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the get_note_sync_job command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-get-note-sync-job",
+          "markdownDescription": "Denies the get_note_sync_job command without any pre-configured scope."
         },
         {
           "description": "Denies the get_note_synthesis_job command without any pre-configured scope.",
@@ -1981,6 +2023,12 @@
           "type": "string",
           "const": "deny-start-embedding-index",
           "markdownDescription": "Denies the start_embedding_index command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the start_note_sync command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-start-note-sync",
+          "markdownDescription": "Denies the start_note_sync command without any pre-configured scope."
         },
         {
           "description": "Denies the start_note_synthesis command without any pre-configured scope.",

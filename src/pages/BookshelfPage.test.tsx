@@ -122,6 +122,33 @@ describe("bookshelf page structure", () => {
     expect(markup).toContain("有声书");
   });
 
+  it.each([false, true])("offers one sync action in the connected empty state (synced: %s)", (hasSynced) => {
+    const bookshelf = buildBookshelf([]);
+    if (hasSynced) {
+      bookshelf.syncState = { section: "shelf", status: "success", lastSuccessAt: "2026-11-01T00:00:00Z" };
+    }
+    const markup = renderToStaticMarkup(
+      <ToastProvider>
+        <BookshelfPage
+          credentialStatus={{ hasCredential: true }}
+          bookshelf={bookshelf}
+          isLoading={false}
+          isSyncing={false}
+          onSync={() => undefined}
+          onOpenSettings={() => undefined}
+          onOpenDetail={() => undefined}
+          onSearchInDiscovery={() => undefined}
+        />
+      </ToastProvider>
+    );
+
+    expect(markup.match(/同步书架<\/button>/g)).toHaveLength(1);
+    expect(markup).toContain(hasSynced ? "书架暂无条目" : "本机暂无书架条目");
+    expect(markup).not.toContain('aria-label="书架统计"');
+    expect(markup).not.toContain('aria-label="书架筛选"');
+    expect(markup).not.toContain('aria-label="书架视图"');
+  });
+
   it("renders a dedicated upgrade notice for upgrade_required sync errors", () => {
     const markup = renderToStaticMarkup(
       <ToastProvider>

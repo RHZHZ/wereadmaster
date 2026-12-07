@@ -78,12 +78,15 @@ export function NoteList({
   }
 
   function handleToggleAllVisibleGroups() {
-    if (isAllVisibleExpanded) {
-      setExpandedGroupKeys(new Set());
-      return;
-    }
-
-    setExpandedGroupKeys(new Set(visibleGroups.map(getGroupKey)));
+    setExpandedGroupKeys((currentKeys) => {
+      const nextKeys = new Set(currentKeys);
+      for (const group of visibleGroups) {
+        const key = getGroupKey(group);
+        if (isAllVisibleExpanded) nextKeys.delete(key);
+        else nextKeys.add(key);
+      }
+      return nextKeys;
+    });
   }
 
   function handleChangeFilter(nextFilter: ChapterFilter) {
@@ -98,17 +101,16 @@ export function NoteList({
   function handleJumpToGroup(group: ChapterNoteGroup) {
     const groupKey = getGroupKey(group);
     setExpandedGroupKeys((currentKeys) => new Set(currentKeys).add(groupKey));
-    document.getElementById(getGroupDomId(groupKey))?.scrollIntoView({ block: "start", behavior: "smooth" });
+    const heading = document.getElementById(getGroupDomId(groupKey));
+    heading?.focus({ preventScroll: true });
+    heading?.scrollIntoView({ block: "start", inline: "nearest", behavior: "instant" });
   }
 
   return (
     <div className="note-list" aria-label="笔记内容">
       <section className="note-list-toolbar" aria-label="章节视图工具">
         <div className="note-list-toolbar-main">
-          <div>
-            <p className="section-kicker">章节管理</p>
-            <h3>{visibleGroups.length} 个章节可浏览</h3>
-          </div>
+          <p className="note-list-count" role="status">{visibleGroups.length} 个章节可浏览</p>
           <div className="note-list-toolbar-actions">
             <div className="filter-tabs compact-tabs" role="tablist" aria-label="章节筛选">
               {[
@@ -142,7 +144,7 @@ export function NoteList({
               )}
               章节目录
             </button>
-            <button className="sync-button" type="button" onClick={handleToggleAllVisibleGroups}>
+            <button className="sync-button" type="button" disabled={visibleGroups.length === 0} onClick={handleToggleAllVisibleGroups}>
               {isAllVisibleExpanded ? (
                 <ListCollapse aria-hidden="true" size={17} />
               ) : (
@@ -162,6 +164,7 @@ export function NoteList({
                   className={expandedGroupKeys.has(groupKey) ? "is-expanded" : ""}
                   key={groupKey}
                   type="button"
+                  aria-controls={getGroupDomId(groupKey)}
                   onClick={() => handleJumpToGroup(group)}
                 >
                   <span>{getChapterIndexTitle(group)}</span>
@@ -190,19 +193,19 @@ export function NoteList({
         return (
           <section
             className={`note-group ${isExpanded ? "is-expanded" : "is-collapsed"}`}
-            id={getGroupDomId(groupKey)}
             key={groupKey}
-            aria-label={group.title}
+            aria-label={getChapterIndexTitle(group)}
           >
             <button
               className="note-group-heading"
+              id={getGroupDomId(groupKey)}
               type="button"
               aria-expanded={isExpanded}
               onClick={() => handleToggleGroup(group)}
             >
               <div className="note-group-heading-main">
                 <p className="section-kicker">{getChapterScopeLabel(group)}</p>
-                <h3>{group.title}</h3>
+                <h3>{getChapterIndexTitle(group)}</h3>
               </div>
               <span className="note-group-count">
                 {group.highlights.length} 划线 · {group.thoughts.length} 想法
@@ -279,15 +282,11 @@ function getGroupKey(group: ChapterNoteGroup): string {
 }
 
 function getGroupDomId(groupKey: string): string {
-  return `note-group-${groupKey.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  return `note-group-${encodeURIComponent(groupKey)}`;
 }
 
 function getChapterIndexTitle(group: ChapterNoteGroup): string {
-  if (group.chapterUid) {
-    return group.title || "未命名章节";
-  }
-
-  return "全书";
+  return group.title.trim() || (group.chapterUid ? `章节 ${group.chapterUid}` : "全书");
 }
 
 function getChapterScopeLabel(group: ChapterNoteGroup): string {

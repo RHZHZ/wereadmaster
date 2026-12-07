@@ -246,10 +246,24 @@ describe("buildLifetimeReadingReportData", () => {
     expect(anchorClickSpy).toHaveBeenCalledTimes(1);
     expect(anchorRemoveSpy).toHaveBeenCalledTimes(1);
     expect(appendSpy).toHaveBeenCalledTimes(1);
-    expect(mockCanvasContext.drawImage).toHaveBeenCalled();
+    expect(mockCanvasContext.drawImage).toHaveBeenCalledTimes(3);
     expect(createdAnchor.download).toBe(`${data.fileName}-16-9报告.png`);
     expect(createdAnchor.href).toBe("blob:lifetime-report");
     expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:lifetime-report");
+  });
+
+  it("exports lifetime text and metrics when decoration cannot load", async () => {
+    globalThis.Image = class {
+      onerror: (() => void) | null = null;
+      set src(_value: string) { queueMicrotask(() => this.onerror?.()); }
+    } as unknown as typeof Image;
+    const data = buildLifetimeReadingReportData(stats);
+
+    await downloadLifetimeReadingReportWide(data);
+
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(mockCanvasContext.drawImage).not.toHaveBeenCalled();
+    expect(mockCanvasContext.fillText).toHaveBeenCalledWith("45小时", expect.any(Number), expect.any(Number));
   });
 
   it("shares the wide lifetime report when the environment supports image sharing", async () => {

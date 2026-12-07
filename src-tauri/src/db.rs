@@ -779,6 +779,62 @@ pub fn initialize_schema(connection: &Connection) -> SqliteResult<()> {
         CREATE INDEX IF NOT EXISTS idx_note_synthesis_batches_status
             ON note_synthesis_batches(job_id, status, batch_index);
 
+        CREATE TABLE IF NOT EXISTS note_sync_jobs (
+            id TEXT PRIMARY KEY NOT NULL,
+            account_scope TEXT NOT NULL,
+            scope TEXT NOT NULL CHECK(scope IN ('book', 'knownBooks', 'library')),
+            requested_book_id TEXT,
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL CHECK(status IN (
+                'queued', 'running', 'indexing', 'completed', 'partial',
+                'failed', 'cancel_requested', 'cancelled'
+            )),
+            confirmed_by_user INTEGER NOT NULL CHECK(confirmed_by_user IN (0, 1)),
+            will_search_after_completion INTEGER NOT NULL CHECK(
+                will_search_after_completion IN (0, 1)
+            ),
+            total_books INTEGER NOT NULL DEFAULT 0 CHECK(total_books >= 0),
+            completed_books INTEGER NOT NULL DEFAULT 0 CHECK(
+                completed_books >= 0 AND completed_books <= total_books
+            ),
+            received_notes INTEGER NOT NULL DEFAULT 0 CHECK(received_notes >= 0),
+            committed_notes INTEGER NOT NULL DEFAULT 0 CHECK(committed_notes >= 0),
+            failed_books INTEGER NOT NULL DEFAULT 0 CHECK(failed_books >= 0),
+            coverage_revision TEXT,
+            error_code TEXT,
+            error_message TEXT,
+            cancel_requested_at TEXT,
+            execution_id TEXT,
+            lease_expires_at TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            finished_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS note_sync_job_books (
+            job_id TEXT NOT NULL,
+            book_id TEXT NOT NULL,
+            title TEXT,
+            status TEXT NOT NULL CHECK(status IN (
+                'queued', 'syncing', 'completed', 'partial', 'failed', 'skipped'
+            )),
+            page_index INTEGER NOT NULL DEFAULT 0 CHECK(page_index >= 0),
+            received_notes INTEGER NOT NULL DEFAULT 0 CHECK(received_notes >= 0),
+            committed_notes INTEGER NOT NULL DEFAULT 0 CHECK(committed_notes >= 0),
+            error_code TEXT,
+            error_message TEXT,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY(job_id, book_id),
+            FOREIGN KEY(job_id) REFERENCES note_sync_jobs(id) ON DELETE CASCADE
+        );
+
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_note_sync_jobs_active_scope
+            ON note_sync_jobs(account_scope, scope, COALESCE(requested_book_id, ''))
+            WHERE status IN ('queued', 'running', 'indexing', 'cancel_requested');
+
+        CREATE INDEX IF NOT EXISTS idx_note_sync_job_books_status
+            ON note_sync_job_books(job_id, status, book_id);
+
         CREATE TABLE IF NOT EXISTS ai_feedback_records (
             feature TEXT NOT NULL,
             scope_id TEXT NOT NULL,
@@ -945,6 +1001,8 @@ pub fn initialize_schema(connection: &Connection) -> SqliteResult<()> {
     add_column_if_missing(connection, "thoughts", "range_text", "TEXT")?;
     add_column_if_missing(connection, "thoughts", "deep_link", "TEXT")?;
     add_column_if_missing(connection, "ai_assistant_messages", "output_json", "TEXT")?;
+    add_column_if_missing(connection, "note_sync_jobs", "execution_id", "TEXT")?;
+    add_column_if_missing(connection, "note_sync_jobs", "lease_expires_at", "TEXT")?;
     ensure_retrieval_profile_schema(connection)?;
     reconcile_cancelled_embedding_profiles(connection)?;
     ensure_retrieval_fts_schema(connection)?;
@@ -1969,6 +2027,8 @@ mod tests {
                     'note_synthesis_jobs',
                     'note_synthesis_job_items',
                     'note_synthesis_batches',
+                    'note_sync_jobs',
+                    'note_sync_job_books',
                     'ai_feedback_records',
                     'local_books',
                     'local_book_files',
@@ -1980,11 +2040,87 @@ mod tests {
             )
             .expect("table count should be readable");
 
-        assert_eq!(table_count, 22);
+        assert_eq!(table_count, 24);
         assert!(super::retrieval_fts_available(&connection));
 
         initialize_schema(&connection).expect("schema should initialize idempotently");
         assert!(super::retrieval_fts_available(&connection));
+    }
+
+    #[test]
+    fn initialize_schema_migrates_note_sync_tables() {
+        let connection = Connection::open_in_memory().expect("in-memory database should open");
+
+        initialize_schema(&connection).expect("schema should initialize");
+
+        let table_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN (
+                    'note_sync_jobs', 'note_sync_job_books'
+                )",
+                [],
+                |row| row.get(0),
+            )
+            .expect("table count should be readable");
+        assert_eq!(table_count, 2);
+
+        initialize_schema(&connection).expect("schema should initialize idempotently");
+        let index_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name =
+                    'idx_note_sync_jobs_active_scope'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("index count should be readable");
+        assert_eq!(index_count, 1);
+    }
+
+    #[test]
+    fn initialize_schema_adds_note_sync_execution_columns_to_legacy_tables() {
+        let connection = Connection::open_in_memory().expect("in-memory database should open");
+        connection
+            .execute_batch(
+                "
+                CREATE TABLE note_sync_jobs (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    account_scope TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    requested_book_id TEXT,
+                    reason TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    confirmed_by_user INTEGER NOT NULL,
+                    will_search_after_completion INTEGER NOT NULL,
+                    total_books INTEGER NOT NULL DEFAULT 0,
+                    completed_books INTEGER NOT NULL DEFAULT 0,
+                    received_notes INTEGER NOT NULL DEFAULT 0,
+                    committed_notes INTEGER NOT NULL DEFAULT 0,
+                    failed_books INTEGER NOT NULL DEFAULT 0,
+                    coverage_revision TEXT,
+                    error_code TEXT,
+                    error_message TEXT,
+                    cancel_requested_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    finished_at TEXT
+                );
+                INSERT INTO note_sync_jobs (
+                    id, account_scope, scope, reason, status,
+                    confirmed_by_user, will_search_after_completion,
+                    created_at, updated_at
+                ) VALUES ('legacy', 'account-1', 'library', 'test', 'completed', 1, 0, '1', '1');
+                ",
+            )
+            .expect("legacy schema should create");
+
+        initialize_schema(&connection).expect("schema should migrate");
+        let columns = table_columns(&connection, "note_sync_jobs").expect("columns should read");
+        assert!(columns.iter().any(|column| column == "execution_id"));
+        assert!(columns.iter().any(|column| column == "lease_expires_at"));
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM note_sync_jobs", [], |row| row.get(0))
+            .expect("legacy row should remain");
+        assert_eq!(count, 1);
     }
 
     #[test]

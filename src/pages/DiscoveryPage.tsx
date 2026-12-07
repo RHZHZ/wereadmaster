@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -6,7 +6,7 @@ import {
   Loader2,
   RefreshCw,
   Search,
-  Sparkles
+  X
 } from "lucide-react";
 import { CredentialSetupCard } from "../components/CredentialSetupCard";
 import { RecommendationList } from "../components/RecommendationList";
@@ -48,6 +48,7 @@ import {
 } from "./reading-stats-period";
 
 type DiscoveryPageProps = {
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   bookshelf?: BookshelfResponse;
   readingStatsCache: ReadingStatsCache;
@@ -58,6 +59,14 @@ type DiscoveryPageProps = {
   onOpenCandidateShelf: () => void;
   onClearSeedBook?: () => void;
   onClearInitialQuery?: () => void;
+};
+
+type SearchActivity = {
+  request: { keyword: string; scope: SearchScope };
+  result?: SearchBooksResult;
+  error?: CommandErrorInfo;
+  isLoading: boolean;
+  isPaging: boolean;
 };
 
 type ShelfSeedAction = "search" | "similar";
@@ -90,6 +99,7 @@ function normalizeBookId(bookId: string | number | null | undefined): string {
 }
 
 export function DiscoveryPage({
+  mobileNavigation,
   credentialStatus,
   bookshelf,
   readingStatsCache,
@@ -102,15 +112,17 @@ export function DiscoveryPage({
   onClearInitialQuery
 }: DiscoveryPageProps) {
   const [query, setQuery] = useState("");
-  const deferredQuery = useDeferredValue(query);
   const [scope, setScope] = useState<SearchScope>(0);
-  const [searchResult, setSearchResult] = useState<SearchBooksResult>();
+  const [search, setSearch] = useState<SearchActivity>();
+  const [similarSearch, setSimilarSearch] = useState<SearchActivity>();
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const focusSearchOnReturn = useRef(false);
   const [recommendations, setRecommendations] = useState<RecommendationResult>();
+  const [recommendationError, setRecommendationError] = useState<CommandErrorInfo>();
   const [similarBooks, setSimilarBooks] = useState<SimilarBooksResult>();
-  const [similarSeed, setSimilarSeed] = useState<SearchResult>();
+  const [similarSeed, setSimilarSeed] = useState(seedBook);
+  const similarRequestRef = useRef(0);
   const [showAllScopes, setShowAllScopes] = useState(false);
-  const [isSearching, setIsSearching] = useState(false);
-  const [isSearchPaging, setIsSearchPaging] = useState(false);
   const [isLoadingRecommendations, setIsLoadingRecommendations] = useState(false);
   const [isRecommendationPaging, setIsRecommendationPaging] = useState(false);
   const [isLoadingSimilar, setIsLoadingSimilar] = useState(false);
@@ -122,20 +134,17 @@ export function DiscoveryPage({
   const [similarNotice, setSimilarNotice] = useState<string>();
   const { showToast } = useToast();
   const hasCredential = credentialStatus?.hasCredential === true;
-  const hasSearchInput = deferredQuery.trim().length > 0;
   const visibleScopeOptions = showAllScopes ? scopeOptions : scopeOptions.slice(0, primaryScopeCount);
   const currentScopeIsHidden = !visibleScopeOptions.some((option) => option.scope === scope);
   const shelfSeedSections = buildShelfSeedSections(bookshelf, readingStatsCache);
+  const searchAssistSeeds = [...new Map(shelfSeedSections.flatMap(({ items, action }) => (
+    items.map((seed) => [normalizeBookId(seed.bookId), { seed, action }] as const)
+  ))).values()];
   const shelfItemIds = new Set((bookshelf?.snapshot.entries ?? []).map((entry) => normalizeBookId(entry.id)));
   const candidateIds = new Set([...candidateMap.keys()].map((bookId) => normalizeBookId(bookId)));
-  const candidateBooks = [...candidateMap.values()].slice(0, 6);
-  const compactSeedBooks = uniqueSearchResults(
-    shelfSeedSections.flatMap((section) => section.items.slice(0, 2))
-  ).slice(0, 4);
-  const compactThemeSuggestions = themeSuggestions.slice(0, 4);
-  const compactRecentSearches = recentSearches.slice(0, 4);
+  const candidateBooks = [...candidateMap.values()].slice(0, 4);
   const isSimilarMode = Boolean(similarSeed);
-  const hasSearchActivity = Boolean(searchResult) || isSearching || hasSearchInput;
+  const submittedScopeLabel = scopeOptions.find((option) => option.scope === search?.request.scope)?.label;
 
   useEffect(() => {
     let isMounted = true;
@@ -168,34 +177,27 @@ export function DiscoveryPage({
 
     setQuery(normalized);
     setScope(chooseSearchScope(normalized));
-    setSearchResult(undefined);
-    setSimilarSeed(undefined);
-    setSimilarBooks(undefined);
-    setSimilarNotice(undefined);
+    setSearch(undefined);
+    resetSimilar();
     onClearInitialQuery?.();
   }, [initialQuery?.nonce, onClearInitialQuery]);
 
   useEffect(() => {
-    if (!hasCredential || recommendations || isLoadingRecommendations) {
+    if (!hasCredential || recommendations || recommendationError || isLoadingRecommendations) {
       return;
     }
 
     void loadRecommendations();
-  }, [hasCredential, recommendations, isLoadingRecommendations]);
+  }, [hasCredential, recommendations, recommendationError, isLoadingRecommendations]);
 
   useEffect(() => {
-    if (
-      !seedBook ||
-      normalizeBookId(seedBook.bookId) === normalizeBookId(similarSeed?.bookId)
-    ) {
+    if (!seedBook || !hasCredential) {
+      if (seedBook) setSimilarSeed(seedBook);
       return;
     }
 
-    setSimilarSeed(seedBook);
-    if (hasCredential) {
-      void loadSimilar(seedBook);
-    }
-  }, [hasCredential, seedBook, similarSeed?.bookId]);
+    void loadSimilar(seedBook);
+  }, [hasCredential, seedBook]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -205,60 +207,62 @@ export function DiscoveryPage({
     window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(recentSearches));
   }, [recentSearches]);
 
-  async function handleSearchSubmit(event?: FormEvent<HTMLFormElement>) {
-    event?.preventDefault();
+  useEffect(() => {
+    if (!isSimilarMode && focusSearchOnReturn.current) {
+      focusSearchOnReturn.current = false;
+      searchInputRef.current?.focus();
+    }
+  }, [isSimilarMode]);
 
-    await performSearch(query.trim(), scope);
+  function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!search?.isLoading) void performSearch(query, scope);
   }
 
-  async function performSearch(keyword: string, searchScope: SearchScope): Promise<boolean> {
+  async function performSearch(keyword: string, searchScope: SearchScope, isSimilar = false) {
     const normalizedKeyword = keyword.trim();
+    if (!normalizedKeyword) return;
 
     if (!hasCredential) {
-      setError(messageError("请先在设置中保存微信读书 API Key，再使用发现搜索。"));
       onOpenSettings();
-      return false;
-    }
-
-    if (!normalizedKeyword) {
-      setError(messageError("请输入搜索关键词。"));
-      return false;
-    }
-
-    setIsSearching(true);
-    setSearchResult(undefined);
-    setError(undefined);
-
-    try {
-      const response = await searchBooks({ keyword: normalizedKeyword, scope: searchScope, count: 20 });
-      setSearchResult(response.result);
-      setRecentSearches((current) => appendRecentSearchKeyword(current, normalizedKeyword));
-      return true;
-    } catch (searchError) {
-      setError(getCommandErrorInfo(searchError));
-      return false;
-    } finally {
-      setIsSearching(false);
-    }
-  }
-
-  async function handleLoadMoreSearch() {
-    const keyword = query.trim();
-    const maxIdx = searchResult?.nextMaxIdx;
-    if (!keyword || maxIdx === undefined) {
       return;
     }
 
-    setIsSearchPaging(true);
-    setError(undefined);
+    const setActivity = isSimilar ? setSimilarSearch : setSearch;
+    const request = { keyword: normalizedKeyword, scope: searchScope };
+    setActivity({ request, isLoading: true, isPaging: false });
 
     try {
-      const response = await searchBooks({ keyword, scope, maxIdx, count: 20 });
-      setSearchResult((current) => mergeSearchResults(current, response.result));
+      const response = await searchBooks({ ...request, count: 20 });
+      setActivity((current) => current?.request === request
+        ? { ...current, result: response.result, isLoading: false }
+        : current);
+      setRecentSearches((current) => appendRecentSearchKeyword(current, normalizedKeyword));
     } catch (searchError) {
-      setError(getCommandErrorInfo(searchError));
-    } finally {
-      setIsSearchPaging(false);
+      setActivity((current) => current?.request === request
+        ? { ...current, error: getCommandErrorInfo(searchError), isLoading: false }
+        : current);
+    }
+  }
+
+  async function handleLoadMoreSearch(isSimilar = false) {
+    const activity = isSimilar ? similarSearch : search;
+    const maxIdx = activity?.result?.nextMaxIdx;
+    if (!activity || activity.isPaging || maxIdx === undefined) return;
+
+    const { request } = activity;
+    const setActivity = isSimilar ? setSimilarSearch : setSearch;
+    setActivity({ ...activity, isPaging: true, error: undefined });
+
+    try {
+      const response = await searchBooks({ ...request, maxIdx, count: 20 });
+      setActivity((current) => current?.request === request
+        ? { ...current, result: mergeSearchResults(current.result, response.result), isPaging: false }
+        : current);
+    } catch (searchError) {
+      setActivity((current) => current?.request === request
+        ? { ...current, error: getCommandErrorInfo(searchError), isPaging: false }
+        : current);
     }
   }
 
@@ -273,7 +277,7 @@ export function DiscoveryPage({
     } else {
       setIsLoadingRecommendations(true);
     }
-    setError(undefined);
+    setRecommendationError(undefined);
 
     try {
       const response = await getRecommendations({ count: 6, maxIdx });
@@ -281,7 +285,7 @@ export function DiscoveryPage({
         isPaging && current ? mergeRecommendationResults(current, response.result) : response.result
       );
     } catch (recommendError) {
-      setError(getCommandErrorInfo(recommendError));
+      setRecommendationError(getCommandErrorInfo(recommendError));
     } finally {
       setIsLoadingRecommendations(false);
       setIsRecommendationPaging(false);
@@ -296,13 +300,15 @@ export function DiscoveryPage({
     }
 
     const isPaging = maxIdx !== undefined;
+    const requestId = ++similarRequestRef.current;
     setSimilarSeed(book);
     if (isPaging) {
       setIsSimilarPaging(true);
     } else {
       setIsLoadingSimilar(true);
+      setIsSimilarPaging(false);
       setSimilarBooks(undefined);
-      setSearchResult(undefined);
+      setSimilarSearch(undefined);
       setSimilarNotice(undefined);
     }
     setError(undefined);
@@ -314,11 +320,15 @@ export function DiscoveryPage({
         maxIdx,
         sessionId: isPaging ? similarBooks?.sessionId : undefined
       });
+      if (similarRequestRef.current !== requestId) return;
+
       setSimilarBooks((current) =>
         isPaging && current ? mergeSimilarResults(current, response.result) : response.result
       );
       setSimilarNotice(undefined);
     } catch (similarError) {
+      if (similarRequestRef.current !== requestId) return;
+
       const info = getCommandErrorInfo(similarError);
       if (info.code === "upgrade_required") {
         setError(info);
@@ -327,61 +337,40 @@ export function DiscoveryPage({
 
       const fallbackKeyword = book.title.trim();
       if (fallbackKeyword && !isPaging) {
-        const fallbackScope = chooseSearchScope(fallbackKeyword);
-        setSimilarBooks(undefined);
         setSimilarNotice("相似推荐接口暂时不可用，已改用书名搜索兜底。");
-        startTransition(() => {
-          setQuery(fallbackKeyword);
-          setScope(fallbackScope);
-        });
-        await performSearch(fallbackKeyword, fallbackScope);
+        setIsLoadingSimilar(false);
+        await performSearch(fallbackKeyword, chooseSearchScope(fallbackKeyword), true);
       } else {
         setSimilarNotice(getCommandErrorMessage(similarError));
       }
     } finally {
-      setIsLoadingSimilar(false);
-      setIsSimilarPaging(false);
+      if (similarRequestRef.current === requestId) {
+        setIsLoadingSimilar(false);
+        setIsSimilarPaging(false);
+      }
     }
   }
 
-  function handleQueryChange(value: string) {
-    setQuery(value);
-    if (!value.trim()) {
-      setSearchResult(undefined);
-    }
-  }
-
-  function handleScopeChange(nextScope: SearchScope) {
-    startTransition(() => {
-      setScope(nextScope);
-    });
-  }
-
-  function handleAutoScope() {
-    const nextScope = chooseSearchScope(query);
-    setScope(nextScope);
+  function handleClearSearch() {
+    setQuery("");
+    setScope(0);
+    setSearch(undefined);
+    searchInputRef.current?.focus();
   }
 
   function handleSuggestion(keyword: string) {
-    startTransition(() => {
-      setQuery(keyword);
-      setScope(chooseSearchScope(keyword));
-    });
+    setQuery(keyword);
+    setScope(chooseSearchScope(keyword));
+    searchInputRef.current?.focus();
   }
 
   function handleShelfSeedClick(book: SearchResult, action: ShelfSeedAction) {
     if (action === "search") {
-      startTransition(() => {
-        setQuery(book.title);
-        setScope(chooseSearchScope(book.title));
-      });
-      setSimilarSeed(undefined);
-      setSimilarBooks(undefined);
+      handleSuggestion(book.title);
       void performSearch(book.title, chooseSearchScope(book.title));
-      return;
+    } else {
+      void loadSimilar(book);
     }
-
-    void loadSimilar(book);
   }
 
   async function handleSaveCandidate(book: SearchResult) {
@@ -426,99 +415,92 @@ export function DiscoveryPage({
     }
   }
 
-  function handleReturnToDiscovery() {
+  function resetSimilar() {
+    similarRequestRef.current += 1;
     setSimilarSeed(undefined);
     setSimilarBooks(undefined);
+    setSimilarSearch(undefined);
     setSimilarNotice(undefined);
+    setIsLoadingSimilar(false);
+    setIsSimilarPaging(false);
+    setError(undefined);
+  }
+
+  function handleReturnToDiscovery() {
+    focusSearchOnReturn.current = true;
+    resetSimilar();
     onClearSeedBook?.();
   }
 
   return (
-    <section className="discovery-page" aria-label={isSimilarMode ? "相似探索" : "发现"}>
-      {!isSimilarMode ? (
-        <section className={`discovery-hero ${hasSearchActivity ? "discovery-hero--compact" : ""}`}>
-          <div className="discovery-orbit" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </div>
-          <div className="discovery-hero-copy">
-            <h3 aria-label={hasSearchActivity ? "发现下一本书" : "在自己的阅读宇宙里找下一本书"}>
-              {hasSearchActivity ? (
-                <span aria-hidden="true">发现下一本书</span>
-              ) : (
-                <>
-                  <span aria-hidden="true">在自己的</span>
-                  <span aria-hidden="true">阅读宇宙里</span>
-                  <span aria-hidden="true">找下一本书</span>
-                </>
-              )}
-            </h3>
-            <p>
-              {hasSearchActivity
-                ? "先看搜索结果，再用书架种子、主题词和推荐做补充。"
-                : "从关键词、个性化推荐或相似书出发，把想读、待读和可深挖的书放在同一个本地工作台里。"}
-            </p>
-          </div>
+    <section className="discovery-page" aria-labelledby="discovery-title">
+      <header className="discovery-header browse-page-header">
+        <div className="browse-page-heading">
+          {mobileNavigation}
+          <h2 id="discovery-title">{isSimilarMode ? "相似探索" : "发现"}</h2>
+        </div>
+        {isSimilarMode ? (
+          <button className="text-button discovery-back-button" type="button" onClick={handleReturnToDiscovery}>
+            <ArrowLeft aria-hidden="true" size={18} />
+            返回发现
+          </button>
+        ) : null}
+      </header>
 
-          <section className="discovery-search-panel" aria-label="搜索">
-            <form className="discovery-search-form" onSubmit={(event) => void handleSearchSubmit(event)}>
+      {!isSimilarMode ? (
+        <section className="discovery-search-panel" aria-label="搜索">
+          <form className="discovery-search-form" onSubmit={handleSearchSubmit}>
+            <div className="discovery-search-field">
               <label>
                 <Search aria-hidden="true" size={18} />
                 <input
+                  ref={searchInputRef}
                   value={query}
-                  onChange={(event) => handleQueryChange(event.target.value)}
+                  onChange={(event) => setQuery(event.target.value)}
+                  aria-label="搜索书名、作者或主题"
                   placeholder="输入书名、作者、主题，或试试“听书/网文/全文”"
                 />
               </label>
-              <button type="button" className="text-button" onClick={handleAutoScope}>
-                智能范围
-              </button>
-              <button className="secondary-action" type="submit" disabled={!hasCredential || isSearching}>
-                {isSearching ? <Loader2 aria-hidden="true" size={18} className="spin" /> : <Search aria-hidden="true" size={18} />}
-                {isSearching ? "搜索中" : "搜索"}
-              </button>
-            </form>
-
-            <div className="scope-tabs" role="tablist" aria-label="搜索范围">
-              {visibleScopeOptions.map((option) => (
-                <button
-                  key={option.scope}
-                  type="button"
-                  role="tab"
-                  aria-selected={scope === option.scope}
-                  className={scope === option.scope ? "is-active" : ""}
-                  onClick={() => handleScopeChange(option.scope)}
-                >
-                  <strong>{option.label}</strong>
-                  <small>{option.description}</small>
-                </button>
-              ))}
               <button
                 type="button"
-                className={currentScopeIsHidden ? "is-active scope-more-button" : "scope-more-button"}
-                onClick={() => setShowAllScopes((current) => !current)}
-                aria-expanded={showAllScopes}
+                className="text-button discovery-clear-search"
+                aria-label="清空搜索"
+                onClick={handleClearSearch}
+                disabled={!query && !search}
               >
-                <strong>{showAllScopes ? "收起" : "更多"}</strong>
-                <small>{currentScopeIsHidden ? "已选择" : "范围"}</small>
+                <X aria-hidden="true" size={18} />
               </button>
             </div>
-          </section>
+            <button type="button" className="text-button" onClick={() => setScope(chooseSearchScope(query))}>
+              智能范围
+            </button>
+            <button className="secondary-action discovery-search-submit" type="submit" disabled={!hasCredential || !query.trim() || search?.isLoading}>
+              {search?.isLoading ? <Loader2 aria-hidden="true" size={18} className="spin" /> : <Search aria-hidden="true" size={18} />}
+              {search?.isLoading ? "搜索中" : "搜索"}
+            </button>
+          </form>
 
-          <div className="discovery-hero-actions">
+          <div className="scope-tabs" role="group" aria-label="搜索范围">
+            {visibleScopeOptions.map((option) => (
+              <button
+                key={option.scope}
+                type="button"
+                aria-pressed={scope === option.scope}
+                className={scope === option.scope ? "is-active" : ""}
+                title={option.description}
+                onClick={() => setScope(option.scope)}
+              >
+                <strong>{option.label}</strong>
+              </button>
+            ))}
             <button
-              className="secondary-action"
               type="button"
-              onClick={() => void loadRecommendations()}
-              disabled={!hasCredential || isLoadingRecommendations}
+              className={currentScopeIsHidden ? "is-active scope-more-button" : "scope-more-button"}
+              onClick={() => setShowAllScopes((current) => !current)}
+              aria-expanded={showAllScopes}
+              aria-label={currentScopeIsHidden ? `更多范围，当前为${scopeOptions.find((option) => option.scope === scope)?.label}` : undefined}
             >
-              {isLoadingRecommendations ? (
-                <Loader2 aria-hidden="true" size={18} className="spin" />
-              ) : (
-                <RefreshCw aria-hidden="true" size={18} />
-              )}
-              刷新推荐
+              <strong>{showAllScopes ? "收起范围" : currentScopeIsHidden ? scopeOptions.find((option) => option.scope === scope)?.label : "更多范围"}</strong>
             </button>
           </div>
         </section>
@@ -532,26 +514,14 @@ export function DiscoveryPage({
         />
       ) : null}
 
-      {error?.code === "upgrade_required" ? (
-        <SkillUpgradeNotice error={error} />
-      ) : error ? (
-        <div className="status-message status-message--error">
-          <AlertCircle aria-hidden="true" size={18} />
-          <span>{formatCommandErrorInfo(error)}</span>
-        </div>
-      ) : null}
+      {error ? <DiscoveryError error={error} /> : null}
 
-      {isSimilarMode && similarSeed ? (
-        <section className="discovery-similar-view" aria-label="相似探索">
+      {similarSeed ? (
+        <div className="discovery-similar-view">
           <section className="discovery-card discovery-similar-hero">
-            <button className="text-button discovery-back-button" type="button" onClick={handleReturnToDiscovery}>
-              <ArrowLeft aria-hidden="true" size={18} />
-              返回发现
-            </button>
             <div className="discovery-similar-copy">
-              <p className="section-kicker">相似探索</p>
               <h3>围绕《{similarSeed.title}》继续找</h3>
-              <p>优先尝试微信读书相似推荐；接口不可用时自动改用书名搜索兜底，不让发现流卡在错误状态。</p>
+              <p>相似推荐不可用时，改用书名搜索。</p>
             </div>
             <article className="similar-seed-card" aria-label="种子书">
               <div className="similar-seed-cover">
@@ -571,7 +541,7 @@ export function DiscoveryPage({
             <RecommendationList
               kicker="相似推荐"
               title="相似书结果"
-              description="这里专门承载“从一本书继续扩展”的阅读路径，不再挤在发现页右栏。"
+              description="根据这本书继续探索。"
               books={similarBooks?.books ?? []}
               isLoading={isLoadingSimilar}
               isLoadingMore={isSimilarPaging}
@@ -588,155 +558,102 @@ export function DiscoveryPage({
             />
           ) : null}
 
-          {!isLoadingSimilar && searchResult ? (
+          {similarSearch?.error ? <DiscoveryError error={similarSearch.error} /> : null}
+          {similarSearch && (similarSearch.isLoading || similarSearch.result) ? (
             <SearchResults
-              result={searchResult}
-              isLoading={isSearching && hasSearchInput}
-              isLoadingMore={isSearchPaging}
+              result={similarSearch.result}
+              isLoading={similarSearch.isLoading}
+              isLoadingMore={similarSearch.isPaging}
               onOpenBook={onOpenBookDetail}
               onFindSimilar={(book) => void loadSimilar(book)}
               candidateIds={candidateIds}
               savingCandidateIds={savingCandidateIds}
               shelfItemIds={shelfItemIds}
               onSaveCandidate={(book) => void handleSaveCandidate(book)}
-              onLoadMore={() => void handleLoadMoreSearch()}
+              onLoadMore={() => void handleLoadMoreSearch(true)}
               onUseSuggestion={handleSuggestion}
               kicker="搜索兜底"
-              heading={`${searchResult.results.length} 条搜索兜底结果`}
+              heading={similarSearch.result ? `${similarSearch.result.results.length} 条搜索兜底结果` : undefined}
             />
           ) : null}
-
-          {!isLoadingSimilar && !searchResult && !similarBooks ? (
-            <section className="discovery-empty discovery-empty--compact">
-              <Compass aria-hidden="true" size={28} />
-              <h3>正在等待相似结果</h3>
-              <p>如果微信读书接口不可用，会自动切换到书名搜索兜底。</p>
-            </section>
-          ) : null}
-        </section>
+        </div>
       ) : (
-        <div className={`discovery-layout ${hasSearchActivity ? "discovery-layout--searching" : ""}`}>
-          <div className="discovery-main-column">
-          {hasSearchActivity ? (
-            <SearchResults
-              result={searchResult}
-              isLoading={isSearching && hasSearchInput}
-              isLoadingMore={isSearchPaging}
-              onOpenBook={onOpenBookDetail}
-              onFindSimilar={(book) => void loadSimilar(book)}
-              candidateIds={candidateIds}
-              savingCandidateIds={savingCandidateIds}
-              shelfItemIds={shelfItemIds}
-              onSaveCandidate={(book) => void handleSaveCandidate(book)}
-              onLoadMore={() => void handleLoadMoreSearch()}
-              onUseSuggestion={handleSuggestion}
-            />
-          ) : null}
-
-            {hasSearchActivity ? (
-              <section className="discovery-card discovery-search-assist" aria-label="搜索辅助入口">
-              {candidateBooks.length > 0 ? (
-                <CandidateDecisionBlock
-                  candidateBooks={candidateBooks}
+        <>
+          {search ? (
+            <div className="discovery-search-activity">
+              <p className="discovery-search-summary" role="status">已提交：{search.request.keyword} · {submittedScopeLabel}</p>
+              {search.error ? <DiscoveryError error={search.error} /> : null}
+              {search.isLoading || search.result ? (
+                <SearchResults
+                  result={search.result}
+                  isLoading={search.isLoading}
+                  isLoadingMore={search.isPaging}
                   onOpenBook={onOpenBookDetail}
-                  onOpenCandidateShelf={onOpenCandidateShelf}
+                  onFindSimilar={(book) => void loadSimilar(book)}
+                  candidateIds={candidateIds}
+                  savingCandidateIds={savingCandidateIds}
+                  shelfItemIds={shelfItemIds}
+                  onSaveCandidate={(book) => void handleSaveCandidate(book)}
+                  onLoadMore={() => void handleLoadMoreSearch()}
+                  onUseSuggestion={handleSuggestion}
                 />
               ) : null}
-
-              {compactSeedBooks.length > 0 ? (
-                <div className="discovery-assist-block">
-                  <p className="section-kicker">书架种子</p>
-                  <h3>从已读内容继续扩展</h3>
-                  <div className="starter-tags">
-                    {compactSeedBooks.map((seed) => (
-                      <button key={`compact-seed-${normalizeBookId(seed.bookId)}-${seed.title}`} type="button" onClick={() => void loadSimilar(seed)}>
-                        {seed.title}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              <div className="discovery-assist-block">
-                <p className="section-kicker">换个方向</p>
-                <h3>主题和最近搜索</h3>
-                <div className="discovery-assist-tag-groups">
-                  <div className="starter-tags" aria-label="主题 chips">
-                    {compactThemeSuggestions.map((keyword) => (
-                      <button key={`theme-${keyword}`} type="button" onClick={() => handleSuggestion(keyword)}>
-                        {keyword}
-                      </button>
-                    ))}
-                  </div>
-                  {compactRecentSearches.length > 0 ? (
-                    <div className="starter-tags" aria-label="最近搜索关键词">
-                      {compactRecentSearches.map((keyword) => (
-                        <button key={`recent-${keyword}`} type="button" onClick={() => handleSuggestion(keyword)}>
-                          {keyword}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
-              </div>
-            </section>
-            ) : null}
-
-            {!hasSearchActivity ? (
-              <section className="discovery-card discovery-shelf-seeds" aria-label="从我的书架出发">
-            <div className="discovery-card-heading">
-              <div>
-                <p className="section-kicker">从我的书架出发</p>
-                <h3>先从自己已经读过的内容继续扩展</h3>
-                <p>最近阅读、最长投入和分类入口都来自本地书架缓存，不会触发后台自动请求。</p>
-              </div>
             </div>
-
-            {shelfSeedSections.length > 0 ? (
-              <div className="shelf-seed-sections">
-                      {shelfSeedSections.map((section) => (
-                  <section key={section.title} className="shelf-seed-section">
-                    <div className="shelf-seed-section-head">
-                      <strong>{section.title}</strong>
-                      <small>{section.description}</small>
-                    </div>
-                    <div className="shelf-seed-grid">
-                      {section.items.map((seed) => (
-                        <button
-                          key={`${section.title}-${normalizeBookId(seed.bookId)}-${seed.title}`}
-                          type="button"
-                          className="shelf-seed-card"
-                          onClick={() => handleShelfSeedClick(seed, section.action)}
-                        >
-                          <strong>{seed.title}</strong>
-                          <small>{seed.author || seed.category || "书架条目"}</small>
-                        </button>
-                      ))}
-                    </div>
-                  </section>
-                ))}
-              </div>
-            ) : (
-              <section className="discovery-empty discovery-empty--compact">
-                <Compass aria-hidden="true" size={28} />
-                <h3>先同步书架，再沿着自己的阅读轨迹继续扩展</h3>
-                <p>发现页会优先使用本机书架线索，帮你保存下一批候选书。</p>
+          ) : (
+            <>
+              <section className="discovery-card discovery-shelf-seeds" aria-label="从我的书架出发">
+                <div className="discovery-card-heading">
+                  <h3>从我的书架出发</h3>
+                </div>
+                {shelfSeedSections.length > 0 ? (
+                  <div className="shelf-seed-sections">
+                    {shelfSeedSections.map((section) => (
+                      <section key={section.title} className="shelf-seed-section">
+                        <div className="shelf-seed-section-head">
+                          <strong>{section.title}</strong>
+                          <small>{section.description}</small>
+                        </div>
+                        <div className="shelf-seed-grid">
+                          {section.items.map((seed) => (
+                            <button
+                              key={`${section.title}-${normalizeBookId(seed.bookId)}-${seed.title}`}
+                              type="button"
+                              className="shelf-seed-card"
+                              onClick={() => handleShelfSeedClick(seed, section.action)}
+                            >
+                              <strong>{seed.title}</strong>
+                              <small>{seed.author || seed.category || "书架条目"}</small>
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                ) : <p className="discovery-helper-empty">同步书架后，可从最近阅读和书架分类继续找书。</p>}
               </section>
-            )}
-              </section>
-            ) : null}
 
-            {!hasSearchActivity ? (
+              {recommendationError ? <DiscoveryError error={recommendationError} /> : null}
               <RecommendationList
                 kicker="为你推荐"
                 title="个性化推荐"
-                description="根据微信读书返回的推荐理由，快速筛出值得继续看的书。"
+                description="根据微信读书返回的理由挑选下一本书。"
                 books={recommendations?.books ?? []}
                 isLoading={isLoadingRecommendations}
                 isLoadingMore={isRecommendationPaging}
                 hasMore={recommendations?.hasMore === true}
                 emptyTitle="还没有推荐缓存"
-                emptyDescription="点击刷新推荐后展示微信读书返回的个性化书籍。"
+                emptyDescription="点击刷新推荐，获取微信读书的个性化推荐。"
+                headingAction={(
+                  <button
+                    className="text-button discovery-recommendation-refresh"
+                    type="button"
+                    onClick={() => void loadRecommendations()}
+                    disabled={!hasCredential || isLoadingRecommendations || isRecommendationPaging}
+                  >
+                    <RefreshCw aria-hidden="true" size={16} className={isLoadingRecommendations ? "spin" : undefined} />
+                    刷新推荐
+                  </button>
+                )}
                 onOpenBook={onOpenBookDetail}
                 onFindSimilar={(book) => void loadSimilar(book)}
                 candidateIds={candidateIds}
@@ -747,80 +664,71 @@ export function DiscoveryPage({
                 maxVisible={6}
                 layout="rail"
               />
+            </>
+          )}
+
+          <section className="discovery-card discovery-search-assist" aria-label={search ? "搜索辅助入口" : "发现辅助入口"}>
+            {candidateBooks.length > 0 ? (
+              <CandidateDecisionBlock
+                candidateBooks={candidateBooks}
+                onOpenBook={onOpenBookDetail}
+                onOpenCandidateShelf={onOpenCandidateShelf}
+              />
             ) : null}
 
-            {!hasSearchActivity ? (
-              <section className="discovery-card discovery-search-helpers" aria-label="发现辅助入口">
-                {candidateBooks.length > 0 ? (
-                  <CandidateDecisionBlock
-                    candidateBooks={candidateBooks}
-                    onOpenBook={onOpenBookDetail}
-                    onOpenCandidateShelf={onOpenCandidateShelf}
-                  />
-                ) : null}
-
-                {compactSeedBooks.length > 0 ? (
-                  <div className="discovery-assist-block">
-                    <p className="section-kicker">书架种子</p>
-                    <h3>从已读内容继续扩展</h3>
-                    <div className="starter-tags">
-                      {compactSeedBooks.map((seed) => (
-                        <button key={`default-seed-${normalizeBookId(seed.bookId)}-${seed.title}`} type="button" onClick={() => void loadSimilar(seed)}>
-                          {seed.title}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-
-                <div className="discovery-assist-block">
-                  <p className="section-kicker">换个方向</p>
-                  <h3>主题和最近搜索</h3>
-                  <div className="discovery-assist-tag-groups">
-                    <div className="starter-tags" aria-label="主题 chips">
-                      {themeSuggestions.map((keyword) => (
-                        <button key={keyword} type="button" onClick={() => handleSuggestion(keyword)}>
-                          {keyword}
-                        </button>
-                      ))}
-                    </div>
-                    {recentSearches.length > 0 ? (
-                      <div className="starter-tags" aria-label="最近搜索关键词">
-                        {recentSearches.slice(0, 6).map((keyword) => (
-                          <button key={keyword} type="button" onClick={() => handleSuggestion(keyword)}>
-                            {keyword}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="discovery-helper-empty">还没有本地搜索关键词记录。</p>
-                    )}
-                  </div>
+            {search && searchAssistSeeds.length > 0 ? (
+              <div className="discovery-assist-block">
+                <h3>从书架继续探索</h3>
+                <div className="starter-tags">
+                  {searchAssistSeeds.map(({ seed, action }) => (
+                    <button
+                      key={normalizeBookId(seed.bookId)}
+                      type="button"
+                      onClick={() => handleShelfSeedClick(seed, action)}
+                    >
+                      {seed.title}
+                    </button>
+                  ))}
                 </div>
-              </section>
+              </div>
             ) : null}
-          </div>
-        </div>
-      )}
 
-      {searchResult || recommendations || similarBooks ? (
-        <section className="stats-footnote discovery-footnote">
-          <strong>使用说明</strong>
-          <p>
-            不可用书籍仍会展示，进入详情时可能受微信读书接口限制。
-          </p>
-        </section>
-      ) : (
-        <section className="discovery-onboarding">
-          <Compass aria-hidden="true" size={24} />
-          <div>
-            <h3>发现页只做你的个人阅读扩展</h3>
-            <p>搜索只服务候选书保存和个人阅读扩展。</p>
-          </div>
-          <Sparkles aria-hidden="true" size={24} />
-        </section>
+            <div className="discovery-assist-block">
+              <h3>主题和最近搜索</h3>
+              <div className="discovery-assist-tag-groups">
+                <div className="starter-tags" aria-label="主题 chips">
+                  {themeSuggestions.slice(0, search ? 4 : 6).map((keyword) => (
+                    <button key={keyword} type="button" onClick={() => handleSuggestion(keyword)}>
+                      {keyword}
+                    </button>
+                  ))}
+                </div>
+                {recentSearches.length > 0 ? (
+                  <div className="starter-tags" aria-label="最近搜索关键词">
+                    {recentSearches.slice(0, search ? 4 : 6).map((keyword) => (
+                      <button key={keyword} type="button" onClick={() => handleSuggestion(keyword)}>
+                        {keyword}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </section>
+        </>
       )}
     </section>
+  );
+}
+
+function DiscoveryError({ error }: { error: CommandErrorInfo }) {
+  return error.code === "upgrade_required" ? (
+    <SkillUpgradeNotice error={error} />
+  ) : (
+    <div className="status-message status-message--error" role="alert">
+      <AlertCircle aria-hidden="true" size={18} />
+      <span>{formatCommandErrorInfo(error)}</span>
+    </div>
   );
 }
 
@@ -964,21 +872,6 @@ function mapShelfEntryToSearchResult(entry: BookshelfResponse["snapshot"]["entri
     cover: entry.cover,
     category: entry.category
   };
-}
-
-function uniqueSearchResults(items: SearchResult[]): SearchResult[] {
-  const seen = new Set<string>();
-
-  return items.filter((item) => {
-    const normalizedBookId = normalizeBookId(item.bookId);
-
-    if (seen.has(normalizedBookId)) {
-      return false;
-    }
-
-    seen.add(normalizedBookId);
-    return true;
-  });
 }
 
 function mergeSearchResults(

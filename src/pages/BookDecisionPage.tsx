@@ -167,21 +167,6 @@ export function BookDecisionPage({
   }, [session]);
 
   useEffect(() => {
-    if (!isInputDialogOpen) {
-      return;
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !isGenerating) {
-        setIsInputDialogOpen(false);
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isGenerating, isInputDialogOpen]);
-
-  useEffect(() => {
     if (!session) {
       return;
     }
@@ -357,8 +342,11 @@ export function BookDecisionPage({
           <button
             className="sync-button"
             type="button"
-            onClick={() => setIsInputDialogOpen(true)}
-            disabled={isGenerating || decisionCandidates.length === 0}
+            onClick={(event) => {
+              event.currentTarget.focus({ preventScroll: true });
+              setIsInputDialogOpen(true);
+            }}
+            disabled={isGenerating || candidateBooks.length === 0}
           >
             {isGenerating ? (
               <Loader2 aria-hidden="true" size={18} className="spin" />

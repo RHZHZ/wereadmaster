@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -332,6 +333,7 @@ export function LocalReaderPage({ bookId, onBack }: LocalReaderPageProps) {
   const [loadAttempt, setLoadAttempt] = useState(0);
   const readerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
   const restoreScrollRef = useRef(false);
   const pendingPreferenceScrollRatioRef = useRef<number>();
   const pendingProgressSaveRef = useRef<PendingProgressSave>();
@@ -696,6 +698,76 @@ export function LocalReaderPage({ bookId, onBack }: LocalReaderPageProps) {
     selectionMenu,
     thoughtDraft
   ]);
+
+  const isToolbarPanelOpen = Boolean(isOutlineOpen || isSearchOpen || activeToolbarPanel);
+
+  useLayoutEffect(() => {
+    const toolbar = toolbarRef.current;
+    if (!isToolbarPanelOpen || !toolbar) {
+      return;
+    }
+
+    let frameId: number | undefined;
+    const mobileLayout = window.matchMedia("(max-width: 980px)");
+    const viewport = window.visualViewport;
+
+    function positionMobilePopover() {
+      if (!toolbar || !mobileLayout.matches) {
+        return;
+      }
+
+      // Keep the toolbar anchor when there is room; on short viewports let the
+      // panel overlap it rather than squeezing the panel's controls below the fold.
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+      const gutter = 12;
+      const preferredPanelHeight = 300;
+      const anchorTop = Math.ceil(toolbar.getBoundingClientRect().bottom + 8);
+      const top = Math.max(
+        Math.ceil(viewportTop + gutter),
+        Math.min(anchorTop, Math.floor(viewportBottom - gutter - preferredPanelHeight))
+      );
+      toolbar.style.setProperty("--local-reader-popover-top", `${top}px`);
+      toolbar.style.setProperty(
+        "--local-reader-popover-max-height",
+        `${Math.max(0, Math.floor(viewportBottom - top - gutter))}px`
+      );
+    }
+
+    function schedulePosition() {
+      if (frameId !== undefined) {
+        return;
+      }
+      frameId = window.requestAnimationFrame(() => {
+        frameId = undefined;
+        positionMobilePopover();
+      });
+    }
+
+    positionMobilePopover();
+    const observer = new ResizeObserver(schedulePosition);
+    observer.observe(toolbar);
+    if (toolbar.parentElement) {
+      observer.observe(toolbar.parentElement);
+    }
+    window.addEventListener("resize", schedulePosition);
+    window.addEventListener("scroll", schedulePosition, true);
+    viewport?.addEventListener("resize", schedulePosition);
+    viewport?.addEventListener("scroll", schedulePosition);
+
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", schedulePosition);
+      window.removeEventListener("scroll", schedulePosition, true);
+      viewport?.removeEventListener("resize", schedulePosition);
+      viewport?.removeEventListener("scroll", schedulePosition);
+      if (frameId !== undefined) {
+        window.cancelAnimationFrame(frameId);
+      }
+      toolbar.style.removeProperty("--local-reader-popover-top");
+      toolbar.style.removeProperty("--local-reader-popover-max-height");
+    };
+  }, [isToolbarPanelOpen]);
 
   useEffect(() => {
     const hasToolbarPanel = isOutlineOpen || isSearchOpen || activeToolbarPanel;
@@ -2125,7 +2197,7 @@ export function LocalReaderPage({ bookId, onBack }: LocalReaderPageProps) {
               </div>
             </div>
 
-            <div className="local-reader-toolbar" aria-label="阅读工具">
+            <div ref={toolbarRef} className="local-reader-toolbar" aria-label="阅读工具">
               <div className="local-reader-outline-control">
                 <button
                   ref={outlineButtonRef}

@@ -285,12 +285,11 @@ pub fn cancel_notion_cover_backfill(
 }
 
 #[tauri::command]
-pub fn get_notion_standard_database_provisioning(
+pub async fn get_notion_standard_database_provisioning(
     app: AppHandle,
 ) -> Result<Option<CreateNotionStandardDatabaseResponse>, AppCommandError> {
-    SettingsService::new(app)
-        .get_notion_standard_database_provisioning()
-        .map_err(Into::into)
+    run_blocking(move || SettingsService::new(app).get_notion_standard_database_provisioning())
+        .await
 }
 
 #[tauri::command]

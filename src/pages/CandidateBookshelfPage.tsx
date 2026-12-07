@@ -1,4 +1,4 @@
-import { startTransition, useDeferredValue, useEffect, useState } from "react";
+import { startTransition, useDeferredValue, useEffect, useState, type ReactNode } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -69,6 +69,7 @@ import {
 import { type ReadingStatsCache } from "./reading-stats-period";
 
 type CandidateBookshelfPageProps = {
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   bookshelf?: BookshelfResponse;
   readingStatsCache: ReadingStatsCache;
@@ -88,6 +89,7 @@ type CandidateConfirmationSearchState = {
 };
 
 export function CandidateBookshelfPage({
+  mobileNavigation,
   credentialStatus,
   bookshelf,
   readingStatsCache = {},
@@ -204,21 +206,6 @@ export function CandidateBookshelfPage({
       isMounted = false;
     };
   }, [refreshKey]);
-
-  useEffect(() => {
-    if (!isInputDialogOpen) {
-      return;
-    }
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape" && !isGenerating) {
-        setIsInputDialogOpen(false);
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [isGenerating, isInputDialogOpen]);
 
   useEffect(() => {
     if (!openActionMenuBookId) {
@@ -471,6 +458,7 @@ export function CandidateBookshelfPage({
   }
 
   function handleOpenDecisionDialog() {
+    setOpenActionMenuBookId(undefined);
     setError(undefined);
     setCandidateLimitMessage(undefined);
     setIsInputDialogOpen(true);
@@ -571,24 +559,34 @@ export function CandidateBookshelfPage({
 
   return (
     <section className="candidate-bookshelf-page" aria-label="候选书架">
-      <div className="bookshelf-toolbar candidate-bookshelf-hero">
-        <div>
-          <p className="section-kicker">本地候选</p>
-          <h3>候选书架管理</h3>
-          <p aria-label="候选书架说明">这里管理从发现页保存的候选书，只保存在本机，不写回微信读书。</p>
+      <header className="bookshelf-toolbar browse-page-header candidate-page-header">
+        <div className="browse-page-heading">
+          {mobileNavigation}
+          <h2>候选书架</h2>
         </div>
-        <button className="secondary-action" type="button" onClick={onOpenDiscovery}>
-          <Compass aria-hidden="true" size={18} />
-          去发现页保存候选
-        </button>
-      </div>
-
-      <section className="shelf-summary-row" aria-label="候选书架统计">
-        <SummaryPill label="候选书" value={candidateBooks.length} />
-        <SummaryPill label="已确认" value={candidateSourceStats.confirmed} />
-        <SummaryPill label="待确认" value={candidateSourceStats.unconfirmed} />
-        <SummaryPill label="本地保存" value="不写回" />
-      </section>
+        {!isLoading && candidateBooks.length > 0 ? (
+          <div className="candidate-page-actions">
+            <button className="btn-secondary" type="button" onClick={onOpenDiscovery}>
+              <Compass aria-hidden="true" size={18} />
+              去发现页保存候选
+            </button>
+            <button
+              className="btn-primary"
+              type="button"
+              data-testid="generate-book-decision"
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                handleOpenDecisionDialog();
+              }}
+              disabled={isGenerating}
+            >
+              {isGenerating ? <Loader2 aria-hidden="true" size={18} className="spin" /> : <Sparkles aria-hidden="true" size={18} />}
+              {TERMS.generateBookDecision}
+            </button>
+          </div>
+        ) : null}
+        <p className="candidate-page-description" aria-label="候选书架说明">候选书只保存在本机，不写回微信读书。</p>
+      </header>
 
       {!hasWechatCredential ? (
         <CredentialSetupCard
@@ -626,29 +624,8 @@ export function CandidateBookshelfPage({
 
       {!isLoading && candidateBooks.length > 0 ? (
         <>
-          <section className="candidate-decision-entry" aria-label="候选书架决策入口">
-            <div>
-              <p className="section-kicker">选书决策</p>
-              <h3>把候选池推进到下一步行动</h3>
-              <p>从这里确认本地候选、目标和参考因子，生成“下一本读什么、为什么暂缓其他书、接下来怎么读”的决策记录。</p>
-            </div>
-            <button
-              className="secondary-action"
-              type="button"
-              data-testid="generate-book-decision"
-              onClick={handleOpenDecisionDialog}
-            >
-              {isGenerating ? <Loader2 aria-hidden="true" size={18} className="spin" /> : <Sparkles aria-hidden="true" size={18} />}
-              {TERMS.generateBookDecision}
-            </button>
-          </section>
-
           <section className="candidate-bookshelf-list-panel" aria-label="候选书架条目">
             <div className="candidate-bookshelf-section-heading">
-              <div>
-                <p className="section-kicker">候选池</p>
-                <h3>准备取舍的书</h3>
-              </div>
               <label className="search-field candidate-bookshelf-search">
                 <Search aria-hidden="true" size={18} />
                 <input
@@ -831,15 +808,6 @@ export function CandidateBookshelfPage({
         />
       ) : null}
     </section>
-  );
-}
-
-function SummaryPill({ label, value }: { label: string; value: number | string }) {
-  return (
-    <article className="summary-pill">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </article>
   );
 }
 

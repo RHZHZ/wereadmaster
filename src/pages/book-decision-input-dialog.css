@@ -1,0 +1,103 @@
+.reading-route-dialog-backdrop.book-decision-input-backdrop {
+  --book-decision-dialog-inset: clamp(12px, 3vw, 24px);
+  padding: var(--book-decision-dialog-inset);
+}
+
+.reading-route-dialog.book-decision-input-dialog {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  width: min(720px, 100%);
+  height: min(640px, calc(100vh - 2 * var(--book-decision-dialog-inset)));
+  height: min(640px, calc(100dvh - 2 * var(--book-decision-dialog-inset)));
+  max-height: none;
+  overflow: hidden;
+}
+
+.book-decision-input-dialog > .book-decision-dialog-grid {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+}
+
+.book-decision-input-dialog .book-decision-step-panel .book-decision-candidate-list {
+  max-height: none;
+  overflow: visible;
+  padding-right: 0;
+}
+
+.book-decision-input-dialog .book-decision-candidate,
+.book-decision-input-dialog .book-decision-factor {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.book-decision-input-dialog .book-decision-goal-list .book-decision-factor,
+.book-decision-input-dialog .book-decision-factor-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.book-decision-input-dialog .book-decision-factor-control select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.book-decision-input-dialog .book-decision-factor-control select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.book-decision-input-dialog .book-decision-candidate-search:focus-within {
+  outline: 2px solid var(--green);
+}
+
+.book-decision-dialog-bottom {
+  display: grid;
+  gap: 6px;
+}
+
+.book-decision-dialog-bottom .book-decision-candidate-required {
+  min-height: 1.4em;
+  margin: 0;
+  color: var(--danger-text);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+
+.book-decision-dialog-bottom .reading-route-dialog-footer {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-height: 430px) {
+  .reading-route-dialog.book-decision-input-dialog {
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .book-decision-input-dialog .reading-route-dialog-heading h3 {
+    font-size: 1.125rem;
+  }
+
+  .book-decision-input-dialog .reading-route-dialog-heading p:not(.section-kicker) {
+    font-size: 0.8125rem;
+    line-height: 1.4;
+  }
+}
+
+@media (max-width: 620px), (pointer: coarse) {
+  .book-decision-input-dialog .book-decision-candidate label,
+  .book-decision-input-dialog .book-decision-factor-choice,
+  .book-decision-input-dialog .book-decision-goal-list .book-decision-factor {
+    min-height: 44px;
+  }
+
+  .book-decision-input-dialog :is(button, input[type="search"], select) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

@@ -3,11 +3,13 @@ import {
   extractRepresentativeThemes,
   resolveReadingPersona
 } from "../../lib/business-rules";
-import monthlyReportArchSceneSrc from "../../assets/generated/monthly-report-arch-scene.png";
+import monthlyReportArchSceneSrc from "../../assets/visuals/paper-study/report-arch.webp";
+import { drawPersonaLayers, loadDecorativeCanvasImage as loadCanvasImage } from "../../lib/persona-layout";
 import { formatDuration } from "../../lib/formatters";
 import {
   getPersonaVisual,
   getPersonaVisualPalette,
+  type PersonaVisual,
   type PersonaVisualPalette
 } from "../../lib/persona-visuals";
 import type { ReadingPersona, ReadingPersonaPatch, ReadingStats } from "../../lib/types";
@@ -188,8 +190,8 @@ async function renderLifetimeReadingReportWideCanvas(
 }
 
 type LifetimeReportCanvasImages = {
-  archSceneImage: CanvasImageSource;
-  personaImage: CanvasImageSource;
+  archSceneImage?: CanvasImageSource;
+  personaImage?: CanvasImageSource;
   propImage?: CanvasImageSource;
 };
 
@@ -287,7 +289,8 @@ function drawLifetimeReportCover(
     images.archSceneImage,
     images.personaImage,
     images.propImage,
-    palette
+    palette,
+    visual
   );
 
   context.fillStyle = palette.accentDeep;
@@ -626,10 +629,11 @@ function drawLifetimeArchImagePanel(
   y: number,
   width: number,
   height: number,
-  archSceneImage: CanvasImageSource,
-  personaImage: CanvasImageSource,
+  archSceneImage: CanvasImageSource | undefined,
+  personaImage: CanvasImageSource | undefined,
   propImage: CanvasImageSource | undefined,
-  palette: PersonaVisualPalette
+  palette: PersonaVisualPalette,
+  visual: PersonaVisual
 ) {
   context.save();
   drawArchPanel(context, x, y, width, height);
@@ -639,14 +643,7 @@ function drawLifetimeArchImagePanel(
   context.globalAlpha = 1;
   context.fillStyle = "rgba(246, 241, 228, 0.24)";
   context.fillRect(x, y, width, height);
-  context.fillStyle = palette.accentMid;
-  context.beginPath();
-  context.ellipse(x + width * 0.56, y + height - 34, 132, 38, 0, 0, Math.PI * 2);
-  context.fill();
-  context.drawImage(personaImage, x + 76, y + 6, 352, 352);
-  if (propImage) {
-    context.drawImage(propImage, x + 316, y + 214, 118, 118);
-  }
+  drawPersonaLayers(context, visual, { personaImage, propImage }, { x, y, width, height }, "lifetime");
   context.restore();
 
   context.strokeStyle = palette.accentMid;
@@ -1351,23 +1348,15 @@ function ellipsizeCanvasText(
   return result ? `${result}…` : "…";
 }
 
-function loadCanvasImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const image = new Image();
-    image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error("加载全部历史报告插画失败。"));
-    image.src = src;
-  });
-}
-
 function drawImageCover(
   context: CanvasRenderingContext2D,
-  imageSource: CanvasImageSource,
+  imageSource: CanvasImageSource | undefined,
   x: number,
   y: number,
   width: number,
   height: number
 ) {
+  if (!imageSource) return;
   const image = imageSource as HTMLImageElement;
   const sourceWidth = Number(image.naturalWidth || image.width || width);
   const sourceHeight = Number(image.naturalHeight || image.height || height);

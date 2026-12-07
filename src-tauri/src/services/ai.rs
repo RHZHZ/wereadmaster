@@ -12,6 +12,7 @@ use reqwest::{Client as HttpClient, StatusCode};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::{
@@ -44,14 +45,17 @@ use crate::{
         stats::{ReadingCategoryRecord, ReadingStatsRecord},
     },
     platform::stronghold::{kdf::KeyDerivation, stronghold::Stronghold, Client},
+    repositories::note_sync::{NoteSyncJobRecord, NoteSyncJobStatus, NoteSyncRepository},
     services::{
+        credentials::CredentialService,
         discovery::DiscoveryService,
         embedding::EmbeddingService,
         note_synthesis::stable_provider_hash,
         notes::NotesService,
         retrieval::{
-            is_valid_note_retrieval_cursor, plan_note_retrieval, rebuild_book_retrieval_documents,
-            search_book_notes, search_book_notes_with_ranked_vector, search_library_notes,
+            is_valid_note_retrieval_cursor, matched_count_meaning, plan_note_retrieval,
+            rebuild_book_retrieval_documents, search_book_notes,
+            search_book_notes_with_ranked_vector, search_library_notes,
             search_library_notes_with_ranked_vector, NoteRetrievalMode, NoteRetrievalPlan,
             NoteRetrievalResult, RetrievalDiagnostic,
         },
@@ -1139,13 +1143,29 @@ pub struct ReadingAssistantNoteSearchOutput {
     pub query_text: String,
     pub mode: String,
     pub coverage: String,
+    #[serde(default)]
+    pub available_item_count: usize,
     pub matched_item_count: usize,
+    #[serde(default = "default_note_search_matched_count_meaning")]
+    pub matched_count_meaning: String,
     pub included_item_count: usize,
     pub truncated: bool,
     pub has_more: bool,
     pub next_cursor: Option<String>,
     pub note_types: Vec<String>,
     pub items: Vec<ReadingAssistantNoteSearchItem>,
+    #[serde(default)]
+    pub sync_coverage: Option<String>,
+    #[serde(default)]
+    pub coverage_revision: Option<String>,
+    #[serde(default)]
+    pub search_corpus_revision: Option<String>,
+    #[serde(default)]
+    pub last_sync_at: Option<String>,
+}
+
+fn default_note_search_matched_count_meaning() -> String {
+    "unknown".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -1257,6 +1277,10 @@ pub struct ReadingAssistantNoteSearchRequest {
     pub query: String,
     pub cursor: Option<String>,
     pub page_limit: Option<usize>,
+    #[serde(default)]
+    pub sync_intent: Option<String>,
+    #[serde(default)]
+    pub sync_job_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -1896,6 +1920,7 @@ impl AiService {
         &self,
         request: ReadingAssistantNoteSearchRequest,
     ) -> Result<ReadingAssistantNoteSearchOutput, AiServiceError> {
+        let sync_job = self.validate_note_sync_intent(&request)?;
         let query = normalize_reading_assistant_message(&request.query)?;
         if request
             .cursor
@@ -1932,7 +1957,7 @@ impl AiService {
                 let title = read_assistant_current_book(&connection, &book_id)?
                     .as_ref()
                     .and_then(reading_assistant_current_book_title);
-                Ok(reading_assistant_note_search_output(
+                let mut output = reading_assistant_note_search_output(
                     "book",
                     Some(book_id),
                     title,
@@ -1940,7 +1965,9 @@ impl AiService {
                     &plan,
                     result,
                     preferences.allow_raw_book_notes,
-                ))
+                );
+                apply_note_sync_metadata(&mut output, sync_job.as_ref());
+                Ok(output)
             }
             ReadingAssistantNoteSearchScope::Library => {
                 {
@@ -1956,7 +1983,7 @@ impl AiService {
                     .await?;
                 let connection = self.open_connection()?;
                 let searched_book_count = read_library_note_book_count(&connection)?;
-                Ok(reading_assistant_note_search_output(
+                let mut output = reading_assistant_note_search_output(
                     "library",
                     None,
                     None,
@@ -1964,9 +1991,78 @@ impl AiService {
                     &plan,
                     result,
                     preferences.allow_raw_book_notes,
-                ))
+                );
+                apply_note_sync_metadata(&mut output, sync_job.as_ref());
+                Ok(output)
             }
         }
+    }
+
+    fn validate_note_sync_intent(
+        &self,
+        request: &ReadingAssistantNoteSearchRequest,
+    ) -> Result<Option<NoteSyncJobRecord>, AiServiceError> {
+        let intent = request.sync_intent.as_deref().unwrap_or("localOnly");
+        if intent == "localOnly" {
+            return Ok(None);
+        }
+        if intent != "syncBeforeSearch" {
+            return Err(AiServiceError::SourceNotes(
+                "笔记检索意图无效，只支持 localOnly 或 syncBeforeSearch。".to_string(),
+            ));
+        }
+        let job_id = request
+            .sync_job_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                AiServiceError::SourceNotes("同步后搜索缺少同步任务 ID，请重新发起。".to_string())
+            })?;
+        let connection = self.open_connection()?;
+        let job = NoteSyncRepository::new(&connection)
+            .get_job(job_id)
+            .map_err(AiServiceError::storage)?
+            .ok_or_else(|| {
+                AiServiceError::SourceNotes("同步任务不存在或已被清理，请重新发起。".to_string())
+            })?;
+        if !job.confirmed_by_user
+            || !job.will_search_after_completion
+            || !matches!(
+                job.status,
+                NoteSyncJobStatus::Completed | NoteSyncJobStatus::Partial
+            )
+        {
+            return Err(AiServiceError::SourceNotes(
+                "同步任务尚未完成，暂时不能开始本地检索。".to_string(),
+            ));
+        }
+        let current_key = CredentialService::new(self.app.clone())
+            .read_api_key()
+            .map_err(|error| AiServiceError::SourceNotes(error.user_message()))?;
+        let digest = Sha256::digest(current_key.as_bytes());
+        if job.account_scope != format!("weread:{digest:x}") {
+            return Err(AiServiceError::SourceNotes(
+                "同步任务不属于当前账号，请重新同步。".to_string(),
+            ));
+        }
+        match request.scope {
+            ReadingAssistantNoteSearchScope::Book => {
+                let book_id = request.book_id.as_deref().unwrap_or_default();
+                if job.scope != "book" || job.requested_book_id.as_deref() != Some(book_id) {
+                    return Err(AiServiceError::SourceNotes(
+                        "同步任务范围与当前书籍不一致，请重新同步。".to_string(),
+                    ));
+                }
+            }
+            ReadingAssistantNoteSearchScope::Library => {
+                if job.scope != "library" && job.scope != "knownBooks" {
+                    return Err(AiServiceError::SourceNotes(
+                        "同步任务范围与当前资料库不一致，请重新同步。".to_string(),
+                    ));
+                }
+            }
+        }
+        Ok(Some(job))
     }
 
     fn lexical_note_search(
@@ -2006,6 +2102,9 @@ impl AiService {
         self.lexical_note_search(book_id, plan, cursor, page_limit)
             .map(|mut result| {
                 result.mode = NoteRetrievalMode::HybridFallback;
+                result.diagnostic.strategy = result.mode.as_str().to_string();
+                result.diagnostic.matched_count_meaning =
+                    matched_count_meaning(result.mode, result.exhaustive_match).to_string();
                 annotate_retrieval_result(result, index_status, reason)
             })
     }
@@ -2166,6 +2265,9 @@ impl AiService {
         self.lexical_library_note_search(plan, cursor, page_limit)
             .map(|mut result| {
                 result.mode = NoteRetrievalMode::HybridFallback;
+                result.diagnostic.strategy = result.mode.as_str().to_string();
+                result.diagnostic.matched_count_meaning =
+                    matched_count_meaning(result.mode, result.exhaustive_match).to_string();
                 annotate_retrieval_result(result, index_status, reason)
             })
     }
@@ -3028,11 +3130,10 @@ impl AiService {
                 } else {
                     format!("“{}”", search_output.query_text)
                 };
-                let privacy_notice = if preferences.allow_raw_book_notes {
-                    "正文已按你的原始笔记授权在本机展示；本次未调用 AI Provider。"
-                } else {
-                    "原始笔记授权未开启，本次只展示命中数量和笔记元数据，不返回正文，也未调用 AI Provider。"
-                };
+                let privacy_notice = note_search_privacy_notice(
+                    &search_output.mode,
+                    preferences.allow_raw_book_notes,
+                );
                 ReadingAssistantGeneratedOutput {
                     answer: if search_output.matched_item_count == 0 {
                         format!(
@@ -3249,11 +3350,8 @@ impl AiService {
         } else {
             format!("“{}”", search_output.query_text)
         };
-        let privacy_notice = if preferences.allow_raw_book_notes {
-            "正文已按你的原始笔记授权在本机展示；本次使用跨书本地检索，未调用 AI Provider。"
-        } else {
-            "原始笔记授权未开启，本次只展示命中数量、书名和笔记元数据，不返回正文，也未调用 AI Provider。"
-        };
+        let privacy_notice =
+            note_search_privacy_notice(&search_output.mode, preferences.allow_raw_book_notes);
         let generated = ReadingAssistantGeneratedOutput {
             answer: if search_output.matched_item_count == 0 {
                 format!(
@@ -10371,7 +10469,9 @@ fn reading_assistant_note_search_output(
         query_text: result.query_text,
         mode: result.mode.as_str().to_string(),
         coverage: coverage.to_string(),
+        available_item_count: result.available_item_count,
         matched_item_count: result.matched_item_count,
+        matched_count_meaning: result.diagnostic.matched_count_meaning.clone(),
         included_item_count: items.len(),
         truncated: result.truncated,
         has_more: result.has_more,
@@ -10382,6 +10482,50 @@ fn reading_assistant_note_search_output(
             .map(|note_type| note_type.as_str().to_string())
             .collect(),
         items,
+        sync_coverage: None,
+        coverage_revision: None,
+        search_corpus_revision: None,
+        last_sync_at: None,
+    }
+}
+
+fn apply_note_sync_metadata(
+    output: &mut ReadingAssistantNoteSearchOutput,
+    job: Option<&NoteSyncJobRecord>,
+) {
+    let Some(job) = job else {
+        return;
+    };
+    output.sync_coverage = Some(
+        if job.status == NoteSyncJobStatus::Partial || job.scope != "book" {
+            "partial".to_string()
+        } else {
+            "complete".to_string()
+        },
+    );
+    output.coverage_revision = job.coverage_revision.clone();
+    output.search_corpus_revision = job.coverage_revision.clone();
+    output.last_sync_at = job.finished_at.clone();
+}
+
+fn note_search_privacy_notice(mode: &str, allow_raw_book_notes: bool) -> &'static str {
+    match (mode, allow_raw_book_notes) {
+        ("hybrid", true) => {
+            "正文已按你的原始笔记授权在本机展示；本次仅将检索词发送给 Embedding Provider，笔记正文未发送。"
+        }
+        ("hybrid", false) => {
+            "原始笔记授权未开启；本次仅将检索词发送给 Embedding Provider，不返回正文。"
+        }
+        ("hybridFallback", true) => {
+            "正文已按你的原始笔记授权在本机展示；Embedding 暂不可用，已回退为本地词法检索，笔记正文未发送。"
+        }
+        ("hybridFallback", false) => {
+            "原始笔记授权未开启；Embedding 暂不可用，已回退为本地词法检索，不返回正文。"
+        }
+        (_, true) => "正文已按你的原始笔记授权在本机展示；本次使用本地词法检索，未调用 AI Provider。",
+        (_, false) => {
+            "原始笔记授权未开启；本次使用本地词法检索，只展示数量和元数据，不返回正文。"
+        }
     }
 }
 
@@ -20507,6 +20651,7 @@ mod tests {
                 available_item_count: 1,
                 matched_item_count: 1,
                 included_item_count: 1,
+                matched_count_meaning: "hybridCandidates".to_string(),
                 coverage: "sampled".to_string(),
                 index_status: Some("ready".to_string()),
                 reason: None,
@@ -21475,6 +21620,27 @@ mod tests {
                 .count(),
             4
         );
+    }
+
+    #[test]
+    fn note_search_request_defaults_to_local_only_and_accepts_sync_intent() {
+        let local: super::ReadingAssistantNoteSearchRequest = serde_json::from_value(json!({
+            "scope": "library",
+            "query": "主题"
+        }))
+        .expect("legacy request should deserialize");
+        assert_eq!(local.sync_intent, None);
+        assert_eq!(local.sync_job_id, None);
+
+        let synced: super::ReadingAssistantNoteSearchRequest = serde_json::from_value(json!({
+            "scope": "library",
+            "query": "主题",
+            "syncIntent": "syncBeforeSearch",
+            "syncJobId": "job-1"
+        }))
+        .expect("sync request should deserialize");
+        assert_eq!(synced.sync_intent.as_deref(), Some("syncBeforeSearch"));
+        assert_eq!(synced.sync_job_id.as_deref(), Some("job-1"));
     }
 
     #[test]

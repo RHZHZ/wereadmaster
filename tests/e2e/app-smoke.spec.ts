@@ -15,6 +15,7 @@ type MockTauriOptions = {
   bookReviewExportDelayMs?: number;
   bulkExportFailure?: boolean;
   bulkExportCommandFailure?: boolean;
+  failBulkExportPreflightOnce?: boolean;
   emptyData?: boolean;
   cachedBookDecision?: boolean;
   staleBookDecision?: boolean;
@@ -26,12 +27,18 @@ type MockTauriOptions = {
   emptyReviewSignals?: boolean;
   noRecentReadingEntries?: boolean;
   failReadingStatsSync?: boolean;
+  missingReadingReviewCache?: boolean;
+  failShelfSyncOnce?: boolean;
+  recentProgressPartialFailure?: boolean;
   longStatsAction?: boolean;
   manyReadingAssistantThreads?: boolean;
-  bookNotesMode?: "ready" | "delayed" | "empty" | "failOnce";
+  bookNotesMode?: "ready" | "delayed" | "empty" | "failOnce" | "manyChapters";
+  notebookLayoutFixture?: boolean;
   publicReviewsMode?: "pagination";
   noteSynthesisMode?: "lifecycle";
   noteSynthesisPreviewFailure?: boolean;
+  noteSyncCoverageMode?: "ready" | "fail";
+  noteSyncMode?: "completed" | "cancelled";
   embeddingIndexMode?: "lifecycle";
   notionProvisioningMode?: "none" | "partial" | "recoveryRequired" | "unknown";
   notionCoverBackfillMode?: "ready" | "blocked" | "cancel";
@@ -48,16 +55,21 @@ test.describe("个人阅读管理应用 smoke", () => {
     await installTauriMock(page, { hasCredential: false });
     await page.goto("/");
 
-    await expect(page.getByLabel("应用窗口控制").getByText("个人阅读管理")).toBeVisible();
+    await expect(page.getByLabel("应用窗口控制").getByText("WxReadMaster")).toBeVisible();
     await expect(page.getByLabel("应用窗口控制")).toBeVisible();
     await expect(page.getByLabel("拖动窗口")).toBeVisible();
     await expect(page.getByRole("button", { name: "最小化窗口" })).toBeVisible();
     await expect(page.getByRole("button", { name: "最大化或还原窗口" })).toBeVisible();
     await expect(page.getByRole("button", { name: "关闭窗口" })).toBeVisible();
-    await expect(page.locator(".dashboard-status-strip")).toContainText("先连接微信读书");
-    await expect(page.getByText("API Key 会保存到本机安全存储")).toBeVisible();
+    const onboarding = page.locator(".hero-panel.paper-study-hero");
+    await expect(onboarding).toContainText("先在设置里保存 API Key");
+    await expect(onboarding.getByRole("button", { name: "连接微信读书" })).toBeVisible();
+    await expect(onboarding.getByRole("button")).toHaveCount(1);
+    await expect(page.getByText("API Key 会保存到本机安全存储", { exact: false })).toBeVisible();
     await expect(page.getByText("sk-e2e-secret")).toHaveCount(0);
-    await expect(page.getByLabel("今日可做")).toHaveCount(0);
+    await expect(page.getByLabel("总览快捷入口")).toHaveCount(0);
+    await expect(page.getByLabel("今日阅读工作台")).toHaveCount(0);
+    await expect(page.locator(".dashboard-status-strip")).toHaveCount(0);
     await expect(page.getByLabel("本地阅读队列")).toBeVisible();
 
     await openPrimaryNav(page, "设置");
@@ -505,6 +517,172 @@ test.describe("个人阅读管理应用 smoke", () => {
     }
   });
 
+  test("全局找书合并只读书目结果、保留快捷键边界并支持键盘打开", async ({ page }) => {
+    await page.goto("/?local-reader-preview=1");
+
+    const searchButton = page.getByRole("button", { name: "全局找书", exact: true });
+    await expect(searchButton).toBeVisible();
+    await searchButton.click();
+    const dialog = page.getByRole("dialog", { name: "全局找书" });
+    const input = dialog.getByRole("searchbox", { name: "书名或作者" });
+    await expect(input).toBeFocused();
+    await expect(dialog).toContainText("微信书架尚未载入");
+
+    await input.fill("三体");
+    const results = dialog.getByRole("list", { name: "找书结果" });
+    await expect(results.getByRole("button", { name: /三体（全集）.*刘慈欣.*本地图书/ })).toBeVisible();
+    expect(await getInvokeCount(page, "sync_shelf")).toBe(0);
+
+    await input.fill("三体");
+    await input.press("Enter");
+    await expect(page.getByRole("region", { name: "本地阅读器", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "三体（全集）", exact: true })).toBeVisible();
+
+    await openShelfSubNav(page, "本地书库");
+    const localSearch = page.getByPlaceholder("搜索书名、作者或关键词");
+    await localSearch.focus();
+    await page.keyboard.press("Control+K");
+    await expect(localSearch).toBeFocused();
+    await expect(page.getByRole("dialog", { name: "全局找书" })).toHaveCount(0);
+  });
+
+  test("全局找书显示已载入微信书架结果并沿用书架详情导航", async ({ page }) => {
+    await installTauriMock(page, { hasCredential: true });
+    await page.goto("/");
+
+    const searchButton = page.getByRole("button", { name: "全局找书", exact: true });
+    await expect(searchButton).toBeVisible();
+    await searchButton.click();
+    const dialog = page.getByRole("dialog", { name: "全局找书" });
+    const input = dialog.getByRole("searchbox", { name: "书名或作者" });
+    await expect(input).toBeFocused();
+    await input.fill("三体");
+
+    const result = dialog.getByRole("list", { name: "找书结果" })
+      .getByRole("button", { name: /三体.*刘慈欣.*微信书架/ });
+    await expect(result).toBeVisible();
+    expect(await getInvokeCount(page, "sync_shelf")).toBe(0);
+    await result.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: "三体", exact: true })).toBeVisible();
+    await expect(page.locator(".book-detail-page")).toBeVisible();
+  });
+
+  test("主导航抽屉限制键盘焦点并在关闭后恢复触发器", async ({ page }) => {
+    await page.setViewportSize({ width: 980, height: 800 });
+    await installTauriMock(page, { hasCredential: true });
+    await page.goto("/");
+
+    const trigger = page.getByRole("button", { name: "打开主导航", exact: true });
+    const sidebar = page.locator(".sidebar");
+    const closeButton = sidebar.getByRole("button", { name: "关闭主导航", exact: true });
+    const settingsButton = sidebar.getByRole("button", { name: "设置", exact: true });
+    await trigger.click();
+    await expect(sidebar).toHaveAttribute("role", "dialog");
+    await expect(sidebar).toHaveAttribute("aria-modal", "true");
+    await expect(closeButton).toBeFocused();
+    await expect(page.locator(".workspace")).toHaveJSProperty("inert", true);
+    await expect(page.locator(".bottom-nav")).toHaveJSProperty("inert", true);
+    await expect(page.locator(".app-titlebar")).toHaveJSProperty("inert", true);
+
+    await page.keyboard.press("Shift+Tab");
+    await expect(settingsButton).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(closeButton).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(sidebar.getByRole("button", { name: "全局找书", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(sidebar.getByRole("button", { name: "总览", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(trigger).toBeFocused();
+    await expect(page.locator(".workspace")).toHaveJSProperty("inert", false);
+
+    await trigger.click();
+    await closeButton.click();
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await page.locator(".sidebar-scrim").click({ position: { x: 900, y: 200 } });
+    await expect(trigger).toBeFocused();
+
+    await trigger.click();
+    await sidebar.getByRole("button", { name: "书架", exact: true }).click();
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    await sidebar.getByRole("button", { name: "微信书架", exact: true }).click();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await expect(page.locator(".bookshelf-toolbar")).toBeVisible();
+    await expect(page.locator(".workspace")).toHaveJSProperty("inert", false);
+
+    await trigger.click();
+    await settingsButton.click();
+    const settings = page.getByRole("dialog", { name: "设置", exact: true });
+    await expect(settings).toBeVisible();
+    await expect(settings).toHaveJSProperty("inert", false);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await closeSettingsDialog(page);
+  });
+
+  test("主导航在981和980边界切换时保留折叠偏好且无残留遮罩", async ({ page }) => {
+    await page.setViewportSize({ width: 981, height: 800 });
+    await installTauriMock(page, { hasCredential: true });
+    await page.goto("/");
+    const frame = page.locator(".app-frame");
+    const trigger = page.getByRole("button", { name: "打开主导航", exact: true });
+    await page.getByRole("button", { name: "折叠侧边栏", exact: true }).click();
+    await expect(frame).toHaveClass(/sidebar-collapsed/);
+    await expect(page.locator(".sidebar")).toHaveCSS("width", "86px");
+    await expect(trigger).toBeHidden();
+
+    await page.setViewportSize({ width: 980, height: 800 });
+    await expect(trigger).toBeVisible();
+    await trigger.click();
+    await expect(page.locator(".mobile-sidebar-close")).toBeFocused();
+    await expect(page.locator(".sidebar")).toHaveCSS("width", "320px");
+    await page.setViewportSize({ width: 981, height: 800 });
+    await expect(frame).not.toHaveClass(/mobile-sidebar-open/);
+    await expect(page.locator(".workspace")).toHaveJSProperty("inert", false);
+    await expect(page.locator(".sidebar")).toHaveCSS("width", "86px");
+    await expect(page.locator(".sidebar-scrim")).toBeHidden();
+
+    await page.setViewportSize({ width: 979, height: 800 });
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await page.reload();
+    await expect(frame).toHaveClass(/sidebar-collapsed/);
+    await expect(trigger).toHaveAttribute("aria-expanded", "false");
+    await page.setViewportSize({ width: 981, height: 800 });
+    await expect(page.getByRole("button", { name: "展开侧边栏", exact: true })).toBeVisible();
+    await expect.poll(() => page.evaluate(() => localStorage.getItem("wxreadmaster.sidebarCollapsed"))).toBe("true");
+  });
+
+  test("系统主题运行中切换不重置字号密度和侧栏偏好", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light" });
+    await installTauriMock(page, { hasCredential: true });
+    await page.addInitScript(() => {
+      localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify({
+        themeMode: "system", fontScale: "extraLarge", density: "compact",
+        defaultStartPage: "dashboard", defaultNotesView: "cards", defaultStatsPeriod: "annually",
+      }));
+      localStorage.setItem("wxreadmaster.sidebarCollapsed", "true");
+    });
+    await page.goto("/");
+    const frame = page.locator(".app-frame");
+    await expect(frame).toHaveAttribute("data-effective-theme", "light");
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect(frame).toHaveAttribute("data-effective-theme", "dark");
+    await page.emulateMedia({ colorScheme: "light" });
+    await expect(frame).toHaveAttribute("data-effective-theme", "light");
+    await expect(frame).toHaveAttribute("data-theme", "system");
+    await expect(frame).toHaveAttribute("data-font-scale", "extraLarge");
+    await expect(frame).toHaveAttribute("data-density", "compact");
+    await expect(frame).toHaveClass(/sidebar-collapsed/);
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("wxreadmaster.userPreferences.v1") ?? "{}"));
+    expect(stored).toMatchObject({
+      themeMode: "system", fontScale: "extraLarge", density: "compact",
+      defaultStartPage: "dashboard", defaultNotesView: "cards", defaultStatsPeriod: "annually",
+    });
+  });
+
   test("侧边栏和内容区滚动条默认隐藏并在交互时显现", async ({ page }) => {
     await page.setViewportSize({ width: 1195, height: 908 });
     await installTauriMock(page, { hasCredential: false });
@@ -533,13 +711,13 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await expect(page.getByLabel("下周期建议")).toContainText("保留固定深度阅读时段");
-    await expect(page.locator(".dashboard-recommend-card")).toBeVisible();
+    await expect(page.locator(".dashboard-recommend-card")).toHaveCount(0);
+    await expect(page.locator(".dashboard-insight-grid > article")).toHaveCount(2);
 
     const insightLayout = await page.evaluate(() => {
       const cards = [
         document.querySelector(".dashboard-profile-card"),
-        document.querySelector(".dashboard-next-review-card"),
-        document.querySelector(".dashboard-recommend-card")
+        document.querySelector(".dashboard-next-review-card")
       ];
 
       return cards.map((card) => {
@@ -612,7 +790,66 @@ test.describe("个人阅读管理应用 smoke", () => {
     expect(preferenceWidths.category).toBeGreaterThanOrEqual(preferenceWidths.layout - 2);
   });
 
-  test("统计页总计模式表达长期阅读成果", async ({ page }) => {
+  for (const { width, theme, density, fontScale } of [
+    { width: 1440, theme: "light", density: "comfortable", fontScale: "normal" },
+    { width: 1024, theme: "dark", density: "compact", fontScale: "extraLarge" },
+    { width: 390, theme: "light", density: "compact", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", density: "compact", fontScale: "extraLarge" },
+  ]) {
+    test(`P1 统计页样板 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await installTauriMock(page);
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, density, fontScale });
+      await page.goto("/");
+      await openPrimaryNav(page, "统计");
+      const stats = page.getByRole("region", { name: "阅读统计" });
+      await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["阅读统计"]);
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      const anchor = stats.getByLabel("统计时间锚点");
+      await expect(anchor.getByRole("heading")).toHaveText(/\d{4} 年 \d{1,2} 月$/);
+      const tiles = stats.getByLabel("统计摘要").locator(".stats-tile");
+      await expect(tiles).toHaveCount(4);
+      await expect(tiles.last().locator("strong")).toBeInViewport();
+      if (width >= 1024) {
+        await expect(stats.getByRole("heading", { name: "按天阅读时间" })).toBeInViewport();
+        await expect(stats.getByRole("heading", { name: "本周期最长阅读内容" })).toBeInViewport();
+      }
+      if (theme === "dark") {
+        await expectDarkModeControlContrast(page, [
+          { label: "统计同步", locator: stats.getByRole("button", { name: "同步统计" }) },
+          { label: "查看完整复盘", locator: stats.getByRole("button", { name: "查看完整复盘" }) },
+          { label: "报告图片入口", locator: stats.getByTestId("generate-report-image") },
+          { label: "周期跳转", locator: anchor.getByRole("button", { name: "跳转" }) }
+        ]);
+      }
+      const critical = stats.locator(".stats-page-actions button, .stats-period-toolbar button");
+      const dimensions = await critical.evaluateAll((controls) => controls.map((control) => control.getBoundingClientRect().height));
+      expect(dimensions.length).toBeGreaterThanOrEqual(10);
+      expect(Math.min(...dimensions)).toBeGreaterThanOrEqual(44);
+      await expectNoHorizontalOverflow(page);
+      expect(await stats.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+      if (width === 390) {
+        const trigger = stats.locator(".mobile-sidebar-trigger");
+        await trigger.click();
+        await expect(trigger).toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await page.mouse.click(1, 1);
+      }
+      const screenshot = testInfo.outputPath(`stats-${width}-${theme}.png`);
+      await page.screenshot({ path: screenshot, animations: "disabled" });
+      await testInfo.attach("统计页首屏", { path: screenshot, contentType: "image/png" });
+      const initialPeriod = await anchor.getByRole("heading").textContent();
+      await anchor.getByRole("button", { name: "上一段" }).click();
+      await expect(anchor.getByRole("heading")).not.toHaveText(initialPeriod!);
+      await anchor.getByRole("button", { name: "下一段" }).click();
+      await expect(anchor.getByRole("heading")).toHaveText(initialPeriod!);
+    });
+  }
+
+  test("统计页总计模式表达长期阅读成果", async ({ page }, testInfo) => {
     await installTauriMock(page, { manyStatsItems: true });
     await page.goto("/");
 
@@ -620,7 +857,10 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.getByRole("tab", { name: /总计/ }).click();
 
     await expect(page.getByRole("heading", { name: "长期阅读成果" })).toBeVisible();
-    await expect(page.locator(".stats-hero-copy")).toContainText("累计成果");
+    await expect(page.getByLabel("统计时间锚点").getByRole("heading")).toHaveText("全部历史");
+    const years = page.getByLabel("统计下钻入口");
+    await expect(years).toContainText("历史年份");
+    await expect(page.getByTestId("generate-report-image")).toHaveText("生成全部历史报告");
     await expect(page.getByLabel("统计摘要")).toContainText("累计时长");
     await expect(page.getByLabel("统计摘要")).toContainText("长期阅读天数");
     await expect(page.getByLabel("统计摘要")).toContainText("代表方向");
@@ -634,6 +874,131 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByLabel("作者偏好")).toContainText("长期常读作者");
     await expect(page.getByLabel("分类偏好")).toContainText("长期分类投入");
     await expect(page.getByLabel("长读书目")).toContainText("长期长读书目");
+    const screenshot = testInfo.outputPath("stats-overall.png");
+    await page.screenshot({ path: screenshot, animations: "disabled" });
+    await testInfo.attach("统计页总计", { path: screenshot, contentType: "image/png" });
+
+    const year = years.getByRole("button").first();
+    const yearLabel = await year.textContent();
+    await year.click();
+    await expect(page.getByRole("tab", { name: /年度/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByLabel("统计时间锚点").getByRole("heading")).toHaveText(yearLabel!);
+    const months = page.getByLabel("统计下钻入口");
+    await expect(months).toContainText("本年各月");
+    await months.getByRole("button").first().click();
+    await expect(page.getByRole("tab", { name: /月度/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByLabel("统计摘要")).toContainText("自然日均");
+  });
+
+  for (const { width, theme, fontScale } of [
+    { width: 1440, theme: "light", fontScale: "normal" },
+    { width: 1024, theme: "dark", fontScale: "extraLarge" },
+    { width: 390, theme: "light", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", fontScale: "extraLarge" },
+  ]) {
+    test(`P1 阅读复盘样板 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await installTauriMock(page, { longStatsAction: true });
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, density: width === 1440 ? "comfortable" : "compact", fontScale });
+      await page.goto("/");
+      await openReadingReviewSubNav(page, "阅读报告");
+      const report = page.getByRole("region", { name: "阅读报告", exact: true });
+      await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["阅读报告"]);
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      await expect(report.getByRole("heading", { name: "复盘结论" })).toBeInViewport();
+      await expect(report.getByRole("heading", { name: "下一步行动" })).toBeVisible();
+      const findings = await report.locator(".review-findings").evaluate((element) => {
+        const [summary, actions] = Array.from(element.children, (child) => child.getBoundingClientRect());
+        return { summaryTop: summary.top, summaryRight: summary.right, summaryBottom: summary.bottom, actionsTop: actions.top, actionsLeft: actions.left };
+      });
+      if (width > 980) {
+        expect(findings.actionsTop).toBeCloseTo(findings.summaryTop, 0);
+        expect(findings.actionsLeft).toBeGreaterThan(findings.summaryRight);
+      } else {
+        expect(findings.actionsTop).toBeGreaterThan(findings.summaryBottom);
+      }
+      const order = await report.evaluate((root) => {
+        const sections = Array.from(root.children);
+        return [".stats-period-toolbar", ".review-findings", ".review-layout", "[aria-label='阅读人格 MBTI']", ".review-data-context"]
+          .map((selector) => sections.findIndex((node) => node.matches(selector)));
+      });
+      expect(order[0]).toBeGreaterThanOrEqual(0);
+      expect(order).toEqual([...new Set(order)].sort((left, right) => left - right));
+      expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
+      const controls = report.locator(".review-page-actions button, .stats-period-toolbar button");
+      expect(await controls.count()).toBeGreaterThanOrEqual(10);
+      expect(await controls.evaluateAll((buttons) => Math.min(...buttons.map((button) => button.getBoundingClientRect().height)))).toBeGreaterThanOrEqual(44);
+      await expectNoHorizontalOverflow(page);
+      expect(await report.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+      if (theme === "dark") {
+        await expectDarkModeControlContrast(page, [
+          { label: "生成报告图片", locator: report.getByRole("button", { name: "生成报告图片" }) },
+          { label: "导出报告", locator: report.getByRole("button", { name: "导出报告" }) },
+          { label: "周期跳转", locator: report.getByRole("button", { name: "跳转" }) }
+        ]);
+      }
+      if (width === 390) {
+        const trigger = report.locator(".mobile-sidebar-trigger");
+        await trigger.click();
+        await expect(trigger).toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+        await page.mouse.click(1, 1);
+      }
+      await page.screenshot({ path: testInfo.outputPath(`report-${width}-${theme}.png`), animations: "disabled" });
+      const anchor = report.getByLabel("复盘时间锚点");
+      const initial = await anchor.getByRole("heading").textContent();
+      await anchor.getByRole("button", { name: "上一段" }).click();
+      await expect(anchor.getByRole("heading")).not.toHaveText(initial!);
+      await anchor.getByRole("button", { name: "下一段" }).click();
+      await expect(anchor.getByRole("heading")).toHaveText(initial!);
+      expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
+
+      await openReadingReviewSubNav(page, "书籍复盘");
+      await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["书籍复盘"]);
+      const books = page.getByRole("region", { name: "书籍复盘列表" });
+      const search = books.getByRole("textbox", { name: "搜索已生成复盘" });
+      const generated = books.getByLabel("已生成复盘", { exact: true });
+      const candidates = books.getByLabel("建议生成复盘", { exact: true });
+      await expect(candidates.getByRole("button").first()).toBeVisible();
+      const candidateCount = await candidates.getByRole("button").count();
+      await expect(generated.getByRole("button").first()).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+      expect(await books.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+      await page.screenshot({ path: testInfo.outputPath(`books-${width}-${theme}.png`), animations: "disabled" });
+      await search.fill("完全不存在的复盘标题");
+      await expect(generated.getByRole("heading", { name: "没有匹配的书籍复盘" })).toBeVisible();
+      await expect(candidates.getByRole("button")).toHaveCount(candidateCount);
+      await search.press("Escape");
+      await expect(search).toHaveValue("");
+      await expect(generated.getByRole("button").first()).toBeVisible();
+    });
+  }
+
+  test("阅读报告没有 AI 缓存时只在手动点击后生成或重新生成", async ({ page }) => {
+    await installTauriMock(page, { missingReadingReviewCache: true });
+    await page.goto("/");
+    await openPrimaryNav(page, "阅读报告");
+
+    const report = page.getByRole("region", { name: "阅读报告", exact: true });
+    const generate = report.getByRole("button", { name: "生成复盘", exact: true });
+    await expect(report.getByRole("heading", { name: "还没有本周期的阅读复盘" })).toBeVisible();
+    await expect(report.locator(".review-data-context")).toBeVisible();
+    await expect(generate).toBeEnabled();
+    expect(await getInvokeCount(page, "get_latest_reading_stats_review")).toBeGreaterThan(0);
+    expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
+
+    await generate.click();
+    await expect(report.locator(".review-findings")).toContainText("整体节奏稳定");
+    expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(1);
+    expect(await getLastInvokeArgs(page, "summarize_reading_stats")).toMatchObject({ regenerate: false });
+
+    await report.getByRole("button", { name: "重新生成", exact: true }).click();
+    await expect(report.getByRole("button", { name: "重新生成", exact: true })).toBeEnabled();
+    expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(2);
+    expect(await getLastInvokeArgs(page, "summarize_reading_stats")).toMatchObject({ regenerate: true });
   });
 
   test("移动端阅读报告生成类型步骤可点击并可滚动", async ({ page }) => {
@@ -675,6 +1040,44 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(dialog.getByLabel("阅读报告周期选择")).toBeVisible();
   });
 
+  test("从复盘入口生成全部历史固定横版报告，Escape 关闭后回焦", async ({ page }, testInfo) => {
+    await installTauriMock(page);
+    await page.goto("/");
+    await openReadingReviewSubNav(page, "阅读报告");
+
+    const report = page.getByRole("region", { name: "阅读报告", exact: true });
+    await report.getByRole("tab", { name: /总计/ }).click();
+    await expect(report.getByLabel("复盘时间锚点").getByRole("heading", { name: "全部历史" })).toBeVisible();
+    const trigger = report.getByRole("button", { name: "生成全部历史报告", exact: true });
+    await trigger.click();
+
+    const dialog = page.getByRole("dialog", { name: "阅读报告生成" });
+    await dialog.getByRole("button", { name: "下一步：确认长期范围" }).click();
+    await expect(dialog.getByLabel("阅读报告周期选择")).toContainText("全部历史 · 长期阅读成果");
+    await dialog.getByRole("button", { name: "生成全部历史报告预览" }).click();
+
+    const header = dialog.locator(":scope > header");
+    const preview = dialog.getByRole("region", { name: "报告图片预览" });
+    await expect(header).toContainText("全部历史 · 16:9 横版报告");
+    await expect(preview).toHaveClass(/\bis-wide\b/);
+    await expect(preview.getByRole("article", { name: "长期阅读成果报告预览" })).toBeVisible();
+    await expect(dialog.getByRole("tablist")).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "导出横版 PNG", exact: true })).toBeEnabled();
+    await expect(dialog.getByRole("button", { name: /^关闭/ })).toHaveCount(1);
+    const close = header.getByRole("button", { name: "关闭阅读报告预览", exact: true });
+    await expect(close).toBeVisible();
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(dialog.getByRole("button", { name: "导出横版 PNG", exact: true })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(close).toBeFocused();
+    await page.screenshot({ path: testInfo.outputPath("report-lifetime-desktop.png") });
+
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+  });
+
   test("阅读报告预览三种形态保持居中且移动端无横向溢出", async ({ browser, page }) => {
     await page.setViewportSize({ width: 1366, height: 768 });
     await installTauriMock(page, { manyStatsItems: true });
@@ -684,6 +1087,8 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expectReportPreviewModeCentered(desktopDialog, "poster");
     await desktopDialog.getByRole("tab", { name: "轮播报告" }).click();
     await expectReportPreviewModeCentered(desktopDialog, "cards");
+    await expect(desktopDialog.getByRole("button", { name: "导出当前页", exact: true })).toBeEnabled();
+    await expect(desktopDialog.getByRole("button", { name: "导出全部 6 张 PNG", exact: true })).toBeEnabled();
     await desktopDialog.getByRole("tab", { name: "16:9 报告" }).click();
     await expectReportPreviewModeCentered(desktopDialog, "wide");
 
@@ -709,6 +1114,10 @@ test.describe("个人阅读管理应用 smoke", () => {
       await expect(
         mobilePage.getByLabel("通知").getByText(/已导出：周期阅读报告/)
       ).toBeVisible();
+      const { fileName, pngBase64 } = await getLastInvokeArgs(mobilePage, "export_report_image");
+      expect(fileName).toMatch(/-16-9报告\.png$/);
+      expect(pngBase64?.startsWith("data:image/png;base64,iVBORw0KGgo")).toBe(true);
+
       const toastLayer = await mobilePage.evaluate(() => {
         const backdrop = document.querySelector<HTMLElement>(".reading-route-dialog-backdrop");
         const dialogElement = document.querySelector<HTMLElement>(".monthly-report-poster-dialog");
@@ -803,7 +1212,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await bulkExportDialog.getByRole("button", { name: "关闭批量导出向导" }).click();
 
     await page.getByRole("navigation", { name: "移动端主导航" }).getByRole("button", { name: "书架" }).click();
-    await page.getByLabel("书架条目").getByRole("button", { name: /深度工作/ }).click();
+    await openBookDetailFromShelf(page, /深度工作/);
     await page.getByLabel("本书管理").getByRole("button", { name: /本书阅读指南/ }).click();
     await page
       .getByLabel("本书指南图")
@@ -1095,6 +1504,65 @@ test.describe("个人阅读管理应用 smoke", () => {
     expect(layout.suggestionToComposerGap).toBeLessThanOrEqual(16);
   });
 
+  test("AI 阅读助手展示笔记检索覆盖且窄屏不溢出", async ({ page }) => {
+    const runtimeErrors: string[] = [];
+    page.on("pageerror", (error) => runtimeErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") {
+        runtimeErrors.push(message.text());
+      }
+    });
+
+    await installTauriMock(page, {
+      hasCredential: true,
+      hasAiCredential: true,
+      noteSyncCoverageMode: "ready"
+    });
+    await page.goto("/");
+
+    const readingAssistant = await openReadingAssistantFromStats(page);
+    const coverage = readingAssistant.getByLabel("笔记检索覆盖摘要");
+    await expect(coverage).toBeVisible();
+    await expect(coverage).toContainText("笔记检索覆盖");
+    await expect(coverage).toContainText("仅覆盖本地已同步数据，不会自动同步远端笔记");
+    await expect(coverage).toContainText("部分书籍已同步");
+    await expect(coverage).toContainText("本地已保存 1,024 条笔记");
+    await expect(coverage).toContainText("可检索 960 条");
+    await expect(coverage).toContainText("词法检索已就绪");
+    await expect(coverage).toContainText("未配置语义模型，可继续使用词法检索");
+    await expect(coverage).toContainText("最近同步：");
+    await expect(coverage).toContainText("待确认覆盖 6 本书");
+    await expect(coverage).toHaveAttribute("aria-busy", "false");
+    expect(await getInvokeCount(page, "get_note_sync_coverage")).toBeGreaterThan(0);
+    expect(runtimeErrors).toEqual([]);
+
+    await readingAssistant.getByRole("button", { name: "关闭 AI 阅读助手" }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByLabel("打开 AI 阅读助手").click();
+    const mobileCoverage = page
+      .getByRole("complementary", { name: "AI 阅读助手" })
+      .getByLabel("笔记检索覆盖摘要");
+    await expect(mobileCoverage).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+
+    const mobileLayout = await mobileCoverage.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        bottom: Math.round(rect.bottom),
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        top: Math.round(rect.top),
+        viewportHeight: window.innerHeight,
+        viewportWidth: window.innerWidth
+      };
+    });
+    expect(mobileLayout.left).toBeGreaterThanOrEqual(0);
+    expect(mobileLayout.right).toBeLessThanOrEqual(mobileLayout.viewportWidth);
+    expect(mobileLayout.top).toBeGreaterThanOrEqual(0);
+    expect(mobileLayout.bottom).toBeLessThanOrEqual(mobileLayout.viewportHeight);
+    expect(runtimeErrors).toEqual([]);
+  });
+
   test("触屏短视口下 AI 阅读助手输入区和模型菜单保持可操作", async ({ browser }) => {
     const context = await browser.newContext({
       baseURL: E2E_ORIGIN,
@@ -1245,6 +1713,52 @@ test.describe("个人阅读管理应用 smoke", () => {
     await sendReadingAssistantMessage(readingAssistant, "基于我的笔记总结重点");
 
     await expect(readingAssistant).toContainText("原始笔记 · 已调用 20 / 本地 592 · 抽样");
+  });
+
+  test("AI 笔记检索在明确确认后同步并自动重搜", async ({ page }) => {
+    await installTauriMock(page, {
+      hasCredential: true,
+      hasAiCredential: true,
+      noteSyncMode: "completed"
+    });
+    await page.goto("/");
+
+    const readingAssistant = await openReadingAssistantFromStats(page);
+    await sendReadingAssistantMessage(readingAssistant, "检索笔记同步");
+
+    const syncPrompt = readingAssistant.locator(".reading-assistant-note-sync-prompt");
+    await expect(syncPrompt).toContainText("当前结果基于本地已同步笔记");
+    await expect(syncPrompt.getByRole("button", { name: "同步全部可访问笔记后重搜" })).toBeVisible();
+    await syncPrompt.getByRole("button", { name: "同步全部可访问笔记后重搜" }).click();
+    await expect(syncPrompt).toContainText("是否继续");
+    await syncPrompt.getByRole("button", { name: "确认同步并重搜" }).click();
+
+    await expect(readingAssistant).toContainText("同步后的笔记内容");
+    await expect.poll(() => getInvokeCount(page, "start_note_sync")).toBe(1);
+    await expect.poll(() => getInvokeCount(page, "search_reading_assistant_notes")).toBe(1);
+    await expect.poll(() => getInvokeCount(page, "cancel_note_sync")).toBe(0);
+  });
+
+  test("AI 笔记检索取消时不发起自动重搜并保留已保存计数", async ({ page }) => {
+    await installTauriMock(page, {
+      hasCredential: true,
+      hasAiCredential: true,
+      noteSyncMode: "cancelled"
+    });
+    await page.goto("/");
+
+    const readingAssistant = await openReadingAssistantFromStats(page);
+    await sendReadingAssistantMessage(readingAssistant, "检索笔记同步");
+
+    const syncPrompt = readingAssistant.locator(".reading-assistant-note-sync-prompt");
+    await syncPrompt.getByRole("button", { name: "同步全部可访问笔记后重搜" }).click();
+    await syncPrompt.getByRole("button", { name: "确认同步并重搜" }).click();
+    await expect(syncPrompt.getByRole("button", { name: "取消" })).toBeVisible();
+    await syncPrompt.getByRole("button", { name: "取消" }).click();
+
+    await expect(readingAssistant).toContainText("已停止，已保存 1 条内容");
+    await expect.poll(() => getInvokeCount(page, "cancel_note_sync")).toBe(1);
+    await expect.poll(() => getInvokeCount(page, "search_reading_assistant_notes")).toBe(0);
   });
 
   test("AI 阅读助手使用本地确定性查询展示笔记数量", async ({ page }) => {
@@ -1445,17 +1959,18 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(readingAssistant).toContainText("加入候选");
   });
 
-  test("总览今日可做同一本书只保留一个主动作", async ({ page }) => {
+  test("总览工作台同一本书只保留一个动作且最多展示三项", async ({ page }) => {
     await installTauriMock(page, { duplicateDashboardActions: true });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
-    await expect(todayActions).toContainText("继续看《深度工作》");
-    await expect(todayActions).not.toContainText("复盘《深度工作》");
-    await expect(todayActions).toContainText("复盘《代码整洁之道》");
-
-    const actionTitles = await todayActions.locator(".today-action-card strong").allTextContents();
-    expect(actionTitles.length).toBeLessThanOrEqual(5);
+    const workbench = page.getByLabel("今日阅读工作台");
+    await expect(workbench).toContainText("继续看《深度工作》");
+    await expect(workbench).not.toContainText("复盘《深度工作》");
+    await expect(workbench).toContainText("复盘《代码整洁之道》");
+    await expect(workbench.locator(".daily-workbench-primary")).toHaveCount(1);
+    expect(await workbench.locator(".daily-workbench-secondary-item").count()).toBeLessThanOrEqual(2);
+    const actionTitles = await workbench.locator("button strong").allTextContents();
+    expect(actionTitles.length).toBeLessThanOrEqual(3);
     expect(actionTitles.filter((title) => title.includes("深度工作"))).toHaveLength(1);
   });
 
@@ -1473,21 +1988,23 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(workbench.getByLabel("备选动作")).toContainText("复盘《代码整洁之道》");
     await expect(workbench.getByLabel("备选动作")).toContainText("执行统计建议");
 
-    const layout = await page.evaluate(() => {
-      const workbenchPanel = document.querySelector(".daily-workbench-panel");
-      const auxiliaryPanel = document.querySelector(".today-actions-panel");
+    await expect(page.locator(".hero-panel, .metric-grid, .dashboard-status-strip, .today-actions-panel, .activity-panel")).toHaveCount(0);
+    await expect(page.getByLabel("今日卡片")).toHaveCount(0);
+    await expect(workbench.getByRole("button")).toHaveCount(3);
 
-      if (!(workbenchPanel instanceof HTMLElement) || !(auxiliaryPanel instanceof HTMLElement)) {
-        throw new Error("今日阅读工作台布局元素缺失");
-      }
-
-      return {
-        workbenchTop: Math.round(workbenchPanel.getBoundingClientRect().top),
-        auxiliaryTop: Math.round(auxiliaryPanel.getBoundingClientRect().top)
-      };
+    const sectionOrder = await page.evaluate(() => {
+      const selectors = [".dashboard-summary", ".daily-workbench-panel", ".weread-overview-card", ".dashboard-queue-panel", ".dashboard-insight-grid"];
+      return selectors.map((selector) => {
+        const panel = document.querySelector(selector);
+        if (!(panel instanceof HTMLElement)) {
+          throw new Error(`总览布局元素缺失：${selector}`);
+        }
+        return panel.getBoundingClientRect().top;
+      });
     });
-
-    expect(layout.workbenchTop).toBeLessThan(layout.auxiliaryTop);
+    for (let index = 1; index < sectionOrder.length; index += 1) {
+      expect(sectionOrder[index]).toBeGreaterThan(sectionOrder[index - 1]);
+    }
 
     await workbench.getByRole("button", { name: /继续看《深度工作》/ }).click();
     await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
@@ -1513,40 +2030,22 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expectNoHorizontalOverflow(page);
 
     const mobileLayout = await readDailyWorkbenchLayout(page);
-    const mobileDashboardShell = await page.evaluate(() => {
-      const heroPanel = document.querySelector(".hero-panel");
-      const heroImage = document.querySelector(".hero-panel img");
-      const statusStrip = document.querySelector(".dashboard-status-strip");
-      const metricGrid = document.querySelector(".metric-grid");
-      const firstMetric = document.querySelector(".metric-card");
-
-      if (
-        !(heroPanel instanceof HTMLElement) ||
-        !(heroImage instanceof HTMLElement) ||
-        !(statusStrip instanceof HTMLElement) ||
-        !(metricGrid instanceof HTMLElement) ||
-        !(firstMetric instanceof HTMLElement)
-      ) {
-        throw new Error("总览移动端壳层元素缺失");
-      }
-
+    const summary = page.getByLabel("总览状态");
+    await expect(summary).toContainText("已连接本地阅读工作台");
+    await expect(summary.getByLabel("书架摘要")).toContainText("书架条目");
+    await expect(summary.getByRole("navigation", { name: "总览快捷入口" }).getByRole("button")).toHaveCount(4);
+    const mobileDashboardShell = await summary.evaluate((panel) => {
+      const rect = panel.getBoundingClientRect();
       return {
-        heroHeight: Math.round(heroPanel.getBoundingClientRect().height),
-        heroImageDisplay: window.getComputedStyle(heroImage).display,
-        statusTop: Math.round(statusStrip.getBoundingClientRect().top),
-        metricColumnCount: window
-          .getComputedStyle(metricGrid)
-          .gridTemplateColumns.split(" ")
-          .filter(Boolean).length,
-        metricHeight: Math.round(firstMetric.getBoundingClientRect().height),
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        viewportWidth: window.innerWidth,
+        overflow: panel.scrollWidth - panel.clientWidth
       };
     });
-
-    expect(mobileDashboardShell.heroImageDisplay).toBe("none");
-    expect(mobileDashboardShell.heroHeight).toBeLessThan(260);
-    expect(mobileDashboardShell.statusTop).toBeLessThan(520);
-    expect(mobileDashboardShell.metricColumnCount).toBe(1);
-    expect(mobileDashboardShell.metricHeight).toBeLessThan(96);
+    expect(mobileDashboardShell.left).toBeGreaterThanOrEqual(0);
+    expect(mobileDashboardShell.right).toBeLessThanOrEqual(mobileDashboardShell.viewportWidth);
+    expect(mobileDashboardShell.overflow).toBeLessThanOrEqual(1);
     expect(mobileLayout.primaryGridColumnCount).toBe(2);
     expect(mobileLayout.secondaryGridColumnCount).toBe(1);
     expect(mobileLayout.panelLeft).toBeGreaterThanOrEqual(0);
@@ -1554,25 +2053,106 @@ test.describe("个人阅读管理应用 smoke", () => {
     expect(mobileLayout.titleBottom).toBeLessThanOrEqual(mobileLayout.firstDetailTop);
   });
 
-  test("总览今日卡片展示本地来源并可跳转", async ({ page }) => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 800 }]) {
+    test(`桌面总览 ${viewport.width}x${viewport.height} 首屏展示主动作和最近阅读首行`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await installTauriMock(page);
+      await page.goto("/");
+
+      await expect(page.getByLabel("今日阅读工作台")).toContainText("执行统计建议");
+      await expect(page.getByLabel("最近电子书进度").getByRole("button")).toHaveCount(5);
+      const layout = await readDailyWorkbenchLayout(page);
+      expect(layout.primaryTop).toBeGreaterThanOrEqual(layout.workspaceTop);
+      expect(layout.primaryBottom).toBeLessThanOrEqual(layout.workspaceBottom);
+      expect(layout.recentFirstRowTop).toBeGreaterThanOrEqual(layout.workspaceTop);
+      expect(layout.recentFirstRowBottom).toBeLessThanOrEqual(layout.workspaceBottom);
+      await expectNoHorizontalOverflow(page);
+    });
+  }
+
+  test("总览最近阅读仅展示五本电子书并保留刷新和跳转入口", async ({ page }) => {
     await installTauriMock(page);
     await page.goto("/");
 
-    const dailyCard = page.getByLabel("今日卡片");
-    await expect(dailyCard).toContainText("这周期最值得处理");
-    await expect(dailyCard).toContainText("保留固定深度阅读时段");
-    await expect(dailyCard).toContainText("本地阅读报告");
+    const overview = page.getByLabel("微信读书概况", { exact: true });
+    const recentBooks = overview.getByLabel("最近电子书进度").getByRole("button");
+    await expect(overview).toHaveCount(1);
+    await expect(recentBooks.locator("strong")).toHaveText(["深度工作", "三体", "代码整洁之道", "小狗钱钱", "人工智能入门"]);
+    await expect(overview.getByLabel("微信读书概况指标")).toContainText("笔记概览尚未读取");
+    expect(await getInvokeCount(page, "get_notebook_overview")).toBe(0);
+    await expect(overview.getByLabel("微信读书概况指标").getByLabel("书架分类")).toContainText("电子书 16 · 有声书 1 · 文章收藏 1");
+    await expect(overview.getByRole("button", { name: "查看书架" })).toBeVisible();
+    await expect(overview.getByRole("button", { name: "整理笔记" })).toBeVisible();
+    const detailCallsBeforeRefresh = await getInvokeCount(page, "get_book_detail");
+    await overview.getByRole("button", { name: "刷新进度" }).click();
+    await expect(recentBooks.first()).toContainText("42%");
+    expect(await getInvokeCount(page, "get_book_detail")).toBe(detailCallsBeforeRefresh + 5);
+    await recentBooks.first().click();
+    await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
+    await openPrimaryNav(page, "总览");
+    await overview.getByRole("button", { name: "整理笔记" }).click();
+    await expect(page.getByRole("heading", { name: "笔记中心", level: 2, exact: true })).toBeVisible();
+    await expect(page.locator(".notebook-card")).toHaveCount(2);
+    expect(await getInvokeCount(page, "get_notebook_overview")).toBe(1);
+    await openPrimaryNav(page, "总览");
+    await expect(overview.getByLabel("微信读书概况指标")).toContainText("笔记 6 条 · 2 本有笔记");
+    expect(await getInvokeCount(page, "get_notebook_overview")).toBe(1);
+    await overview.getByRole("button", { name: "查看书架" }).click();
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
+  });
+
+  test("总览最近进度部分失败保留缓存列表和成功进度", async ({ page }) => {
+    await installTauriMock(page, { recentProgressPartialFailure: true });
+    await page.goto("/");
+
+    const overview = page.getByLabel("微信读书概况", { exact: true });
+    const recentBooks = overview.getByLabel("最近电子书进度").getByRole("button");
+    await expect(recentBooks).toHaveCount(5);
+    await overview.getByRole("button", { name: "刷新进度" }).click();
+    await expect(overview).toContainText("部分最近进度暂时不可用");
+    await expect(recentBooks.first()).toContainText("42%");
+    await expect(recentBooks.nth(1)).toContainText("最近阅读");
+    await expect(recentBooks).toHaveCount(5);
+    await expect(overview.getByRole("button", { name: "刷新进度" })).toBeEnabled();
+    await recentBooks.first().click();
+    await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
+  });
+
+  test("总览书架同步失败保留本地内容并可从状态摘要重试", async ({ page }) => {
+    await installTauriMock(page, { failShelfSyncOnce: true });
+    await page.goto("/");
+
+    const summary = page.getByLabel("总览状态");
+    await summary.getByRole("button", { name: "同步书架" }).click();
+    await expect(summary).toContainText("书架首次同步失败");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("继续看《深度工作》");
+    await expect(page.getByLabel("最近电子书进度").getByRole("button")).toHaveCount(5);
+    await summary.getByRole("button", { name: "同步书架" }).click();
+    await expect(summary).not.toContainText("书架首次同步失败");
+    expect(await getInvokeCount(page, "sync_shelf")).toBe(2);
+    await expect(page.getByLabel("最近电子书进度").getByRole("button")).toHaveCount(5);
+  });
+
+  test("总览已有统计动作时隐藏重复今日卡片并在队列内展示进展", async ({ page }) => {
+    await installTauriMock(page);
+    await page.goto("/");
+
+    const workbench = page.getByLabel("今日阅读工作台");
+    await expect(workbench).toContainText("执行统计建议");
+    await expect(page.getByLabel("今日卡片")).toHaveCount(0);
     await expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
 
-    const localProgress = page.getByLabel("本地进展", { exact: true });
+    const localProgress = page.getByLabel("本地阅读队列").getByLabel("本地进展", { exact: true });
     await expect(localProgress).toContainText("阅读进度");
     await expect(localProgress).toContainText("待整理");
     await expect(localProgress.locator(".dashboard-local-progress-metric", { hasText: "待整理" })).toContainText("1");
     await expect(localProgress.locator(".dashboard-local-progress-metric", { hasText: "本地候选" })).toContainText("1");
     await expect(localProgress).toContainText("下一本可整理《代码整洁之道》");
 
-    await dailyCard.getByRole("button", { name: /查看阅读报告/ }).click();
+    await workbench.getByRole("button", { name: /执行统计建议/ }).click();
     await expect(page.getByRole("heading", { name: /阅读报告$/ })).toBeVisible();
+    await openPrimaryNav(page, "总览");
+    await expect(page.getByLabel("今日卡片")).toHaveCount(0);
   });
 
   test("T7 三维 selector 统一候选来源并保持候选与整理状态正交", async ({ page }) => {
@@ -1608,27 +2188,35 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(candidatePanel).not.toContainText("深度工作");
   });
 
-  test("总览今日卡片空态只给明确同步路径", async ({ page }) => {
+  test("总览空缓存通过状态摘要和工作台恢复且不重复今日卡片", async ({ page }) => {
     await installTauriMock(page, { emptyData: true });
     await page.goto("/");
 
-    const dailyCard = page.getByLabel("今日卡片");
-    await expect(dailyCard).toContainText("先同步书架缓存");
-    await expect(dailyCard).toContainText("书架缓存");
-    await expect(dailyCard).not.toContainText("阅读风格信号");
-    await expect(dailyCard).not.toContainText("稳定深读");
+    await expect(page.getByLabel("今日卡片")).toHaveCount(0);
+    await expect(page.getByLabel("总览状态").getByRole("button", { name: "同步书架" })).toBeVisible();
+    const workbench = page.getByLabel("今日阅读工作台");
+    await expect(workbench).toContainText("同步书架缓存");
+    await expect(workbench.getByRole("button")).toHaveCount(1);
     await expect(page.getByLabel("本地进展", { exact: true })).toContainText("还没有本地进展");
     await expect(page.getByLabel("本地进展", { exact: true })).toContainText("待积累");
 
-    await dailyCard.getByRole("button", { name: "去书架同步" }).click();
+    await workbench.getByRole("button", { name: /同步书架缓存/ }).click();
     await expect(page.getByLabel("书架为空")).toBeVisible();
   });
 
-  test("总览今日卡片在窄屏下保持单列且不溢出", async ({ page }) => {
+  test("总览补充今日卡片在窄屏下保持单列且不溢出", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await installTauriMock(page);
+    await installTauriMock(page, { cachedBookDecision: true });
     await page.goto("/");
 
+    await openShelfSubNav(page, "候选书架");
+    await page.getByTestId("generate-book-decision").click();
+    await selectBookDecisionCandidate(page, "月亮与六便士");
+    await page.getByRole("button", { name: "下一步" }).click();
+    await page.getByRole("button", { name: "生成决策" }).click();
+    await expect(page.getByLabel("选书决策结果")).toBeVisible();
+    await openPrimaryNav(page, "总览");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("执行选书决策");
     await expect(page.getByLabel("今日卡片")).toContainText("本地阅读报告");
     await expect(page.getByLabel("本地进展", { exact: true })).toContainText("阅读进度");
     await expectNoHorizontalOverflow(page);
@@ -1646,82 +2234,77 @@ test.describe("个人阅读管理应用 smoke", () => {
     expect(progressLayout.panelRight).toBeLessThanOrEqual(progressLayout.viewportWidth);
   });
 
-  test("总览今日可做卡片保持统一尺寸并截断长统计建议", async ({ page }) => {
-    await page.setViewportSize({ width: 1660, height: 760 });
+  test("总览长统计建议自然换行并保持完整可读", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
     await installTauriMock(page, { longStatsAction: true });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
-    await expect(todayActions).toContainText("执行统计建议");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("执行统计建议");
+    const suggestion = page.getByLabel("下周期建议").locator(".dashboard-next-action-list li span").first();
+    await expect(suggestion).toContainText("把“长读”变成可复制");
+    await expect(suggestion).toContainText("如本月的专辑类");
 
-    const layout = await todayActions.locator(".today-action-card").evaluateAll((cards) => {
-      const roundedRects = cards.map((card) => {
-        const rect = card.getBoundingClientRect();
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      const layout = await suggestion.evaluate((element) => {
+        const style = window.getComputedStyle(element);
         return {
-          width: Math.round(rect.width),
-          height: Math.round(rect.height)
+          height: element.getBoundingClientRect().height,
+          lineHeight: Number.parseFloat(style.lineHeight),
+          whiteSpace: style.whiteSpace,
+          lineClamp: style.getPropertyValue("-webkit-line-clamp"),
+          horizontalOverflow: element.scrollWidth - element.clientWidth,
+          verticalOverflow: element.scrollHeight - element.clientHeight
         };
       });
-      const statsCard = Array.from(cards).find((card) => card.textContent?.includes("执行统计建议"));
-      const statsDescription = statsCard?.querySelector("small");
-
-      if (!(statsCard instanceof HTMLElement) || !(statsDescription instanceof HTMLElement)) {
-        throw new Error("缺少执行统计建议卡片");
-      }
-
-      const descriptionStyle = window.getComputedStyle(statsDescription);
-
-      return {
-        widths: roundedRects.map((rect) => rect.width),
-        heights: roundedRects.map((rect) => rect.height),
-        statsTitle: statsCard.getAttribute("title"),
-        statsDescriptionHeight: Math.round(statsDescription.getBoundingClientRect().height),
-        statsDescriptionLineHeight: Math.round(Number.parseFloat(descriptionStyle.lineHeight)),
-        statsDescriptionLineClamp: descriptionStyle.getPropertyValue("-webkit-line-clamp"),
-        statsDescriptionOverflow: descriptionStyle.overflow
-      };
-    });
-
-    expect(new Set(layout.widths).size).toBe(1);
-    expect(new Set(layout.heights).size).toBe(1);
-    expect(layout.statsTitle).toContain("把“长读”变成可复制");
-    expect(layout.statsDescriptionLineClamp).toBe("2");
-    expect(layout.statsDescriptionOverflow).toBe("hidden");
-    expect(layout.statsDescriptionHeight).toBeLessThanOrEqual(layout.statsDescriptionLineHeight * 2 + 2);
+      expect(layout.whiteSpace).not.toBe("nowrap");
+      expect(["", "none"]).toContain(layout.lineClamp);
+      expect(layout.height).toBeGreaterThan(layout.lineHeight * 2);
+      expect(layout.horizontalOverflow).toBeLessThanOrEqual(1);
+      expect(layout.verticalOverflow).toBeLessThanOrEqual(1);
+      await expectNoHorizontalOverflow(page);
+    }
   });
 
   test("总览没有候选书时只给发现页保存候选主路径", async ({ page }) => {
     await installTauriMock(page, { emptyCandidateStates: true });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
-    await expect(todayActions).toContainText("去发现页保存候选");
-    await expect(todayActions).not.toContainText("从书架发现相似书");
-    await expect(todayActions).not.toContainText("查看候选《月亮与六便士》");
-    await expect(page.getByLabel("本地候选")).toContainText("暂无候选书，可在发现页搜索后保存。");
-    await expect(page.getByLabel("本地候选").getByRole("button", { name: "去发现" })).toBeVisible();
+    const workbench = page.getByLabel("今日阅读工作台");
+    await expect(workbench).not.toContainText("从书架发现相似书");
+    await expect(workbench).not.toContainText("查看候选《月亮与六便士》");
+    const candidateQueue = page.getByLabel("本地候选", { exact: true });
+    await expect(candidateQueue).toContainText("暂无候选书，可在发现页搜索后保存。");
+    await candidateQueue.getByRole("button", { name: "去发现" }).click();
+    await expect(page.getByPlaceholder("输入书名、作者、主题，或试试“听书/网文/全文”")).toBeVisible();
+    await openPrimaryNav(page, "总览");
+    await expect(page.getByLabel("本地候选", { exact: true })).toContainText("暂无候选书");
   });
 
   test("总览没有复盘信号时只给笔记中心同步主路径", async ({ page }) => {
     await installTauriMock(page, { emptyReviewSignals: true });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
+    const todayActions = page.getByLabel("今日阅读工作台");
     await expect(todayActions).toContainText("去笔记中心同步笔记");
     await expect(todayActions).not.toContainText("整理最近笔记");
     await expect(todayActions).not.toContainText("查看书籍复盘");
     await expect(page.getByLabel("待整理")).toContainText("暂无本地待整理书籍");
-    await expect(page.getByLabel("待整理").getByRole("button", { name: "查看笔记" })).toBeVisible();
+    await page.getByLabel("待整理").getByRole("button", { name: "查看笔记" }).click();
+    await expect(page.getByRole("heading", { name: "笔记中心", level: 2, exact: true })).toBeVisible();
+    await openPrimaryNav(page, "总览");
+    await todayActions.getByRole("button", { name: /去笔记中心同步笔记/ }).click();
+    await expect(page.getByRole("heading", { name: "笔记中心", level: 2, exact: true })).toBeVisible();
   });
 
   test("总览 AI 未配置时只给配置 Provider 主路径", async ({ page }) => {
     await installTauriMock(page, { hasAiCredential: false });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
+    const todayActions = page.getByLabel("今日阅读工作台");
     await expect(todayActions).toContainText("配置 AI Provider");
     await expect(todayActions).not.toContainText("查看书籍复盘");
-    await expect(todayActions.locator(".today-action-card").filter({ hasText: "配置 AI Provider" })).toHaveCount(1);
+    await expect(todayActions.locator("button").filter({ hasText: "配置 AI Provider" })).toHaveCount(1);
 
     await todayActions.getByRole("button", { name: /配置 AI Provider/ }).click();
     await expect(page.getByRole("dialog", { name: "设置" })).toBeVisible();
@@ -1742,15 +2325,26 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(await getInvokeCount(page, "summarize_book_decision")).toBe(0);
 
     await openPrimaryNav(page, "总览");
-    const todayActions = page.getByLabel("今日可做");
-    await expect(todayActions).toContainText("执行选书决策");
-    await expect(todayActions).toContainText("月亮与六便士");
-    await expect(todayActions).toContainText("执行统计建议");
-    await expect(todayActions).toContainText("保留固定深度阅读时段");
-    await expect(todayActions).not.toContainText("查看候选《月亮与六便士》");
-    await expect(todayActions.locator(".today-action-card")).toHaveCount(5);
+    const workbench = page.getByLabel("今日阅读工作台");
+    await expect(workbench.locator(".daily-workbench-primary")).toContainText("继续看《深度工作》");
+    await expect(workbench.getByLabel("备选动作").getByRole("button")).toHaveText([
+      /复盘《代码整洁之道》/,
+      /执行选书决策：月亮与六便士/
+    ]);
+    await expect(workbench).not.toContainText("执行统计建议");
+    await expect(workbench).not.toContainText("查看候选《月亮与六便士》");
+    await expect(workbench.getByRole("button")).toHaveCount(3);
+    const dailyCard = page.getByLabel("今日卡片");
+    await expect(dailyCard).toContainText("这周期最值得处理");
+    await expect(dailyCard).toContainText("保留固定深度阅读时段");
+    await expect(dailyCard).toContainText("本地阅读报告");
+    await expect(dailyCard).not.toContainText("月亮与六便士");
+    await expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
 
-    await todayActions.getByRole("button", { name: /执行选书决策/ }).click();
+    await dailyCard.getByRole("button", { name: /查看阅读报告/ }).click();
+    await expect(page.getByRole("heading", { name: /阅读报告$/ })).toBeVisible();
+    await openPrimaryNav(page, "总览");
+    await workbench.getByRole("button", { name: /执行选书决策/ }).click();
     await expect(page.getByLabel("选书决策结果")).toBeVisible();
   });
 
@@ -1758,7 +2352,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await installTauriMock(page, { noRecentReadingEntries: true });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
+    const todayActions = page.getByLabel("今日阅读工作台");
     await expect(todayActions).toContainText("打开《深度工作》阅读指南");
     await expect(todayActions).not.toContainText("继续看《深度工作》");
 
@@ -1772,7 +2366,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /代码整洁之道/ }).click();
+    await openBookDetailFromShelf(page, /代码整洁之道/);
     await page.getByLabel("本书管理").getByRole("button", { name: /书籍复盘/ }).click();
 
     await expect(page.getByRole("heading", { name: "《代码整洁之道》书籍复盘" })).toBeVisible();
@@ -1797,7 +2391,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /代码整洁之道/ }).click();
+    await openBookDetailFromShelf(page, /代码整洁之道/);
     await page.getByLabel("本书管理").getByRole("button", { name: /书籍复盘/ }).click();
 
     await expect(page.getByRole("tab", { name: "快速复盘（抽样）" })).toHaveAttribute("aria-selected", "true");
@@ -1840,7 +2434,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /代码整洁之道/ }).click();
+    await openBookDetailFromShelf(page, /代码整洁之道/);
     await page.getByLabel("本书管理").getByRole("button", { name: /书籍复盘/ }).click();
     await page.getByRole("tab", { name: "完整复盘（快照）" }).click();
 
@@ -1856,7 +2450,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /代码整洁之道/ }).click();
+    await openBookDetailFromShelf(page, /代码整洁之道/);
     await page.getByLabel("本书管理").getByRole("button", { name: /书籍复盘/ }).click();
 
     await expect(page.getByText("没有可总结的划线或想法")).toBeVisible();
@@ -1871,7 +2465,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /代码整洁之道/ }).click();
+    await openBookDetailFromShelf(page, /代码整洁之道/);
     await page.getByLabel("本书管理").getByRole("button", { name: /书籍复盘/ }).click();
 
     await expect(page.getByRole("alert")).toContainText("真实笔记读取失败");
@@ -1891,10 +2485,10 @@ test.describe("个人阅读管理应用 smoke", () => {
     await installTauriMock(page);
     await page.goto("/");
 
-    await expect(page.getByLabel("今日可做")).toContainText("复盘《代码整洁之道》");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("复盘《代码整洁之道》");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /代码整洁之道/ }).click();
+    await openBookDetailFromShelf(page, /代码整洁之道/);
     await expect(page.getByRole("heading", { name: "代码整洁之道" })).toBeVisible();
     await page.getByLabel("本书管理").getByRole("button", { name: /书籍复盘/ }).click();
     await expect(page.getByRole("heading", { name: "《代码整洁之道》书籍复盘" })).toBeVisible();
@@ -1944,8 +2538,87 @@ test.describe("个人阅读管理应用 smoke", () => {
     });
 
     await openPrimaryNav(page, "总览");
-    await expect(page.getByLabel("今日可做")).not.toContainText("复盘《代码整洁之道》");
+    await expect(page.getByLabel("今日阅读工作台")).not.toContainText("复盘《代码整洁之道》");
     // 待整理队列仍由 T7 统一迁移 selector；T4 只验证写入通道已改为 organizeStatus patch。
+  });
+
+  test("发现页输入与提交不会移动搜索区，只有提交才替换浏览内容", async ({ page }) => {
+    await installTauriMock(page);
+    await page.goto("/");
+    await openPrimaryNav(page, "发现");
+
+    const title = page.getByRole("heading", { name: "发现", level: 2, exact: true });
+    await expect(title).toHaveCount(1);
+    await expect(title).toBeVisible();
+    const search = page.getByPlaceholder("输入书名、作者、主题，或试试“听书/网文/全文”");
+    const seeds = page.getByLabel("从我的书架出发", { exact: true });
+    await expect(seeds).toBeVisible();
+    const refresh = page.getByRole("region", { name: "个性化推荐", exact: true })
+      .getByRole("button", { name: "刷新推荐", exact: true });
+    await expect(refresh).toBeEnabled();
+    const recommendationCount = await getInvokeCount(page, "get_recommendations");
+    await refresh.click();
+    await expect.poll(() => getInvokeCount(page, "get_recommendations")).toBe(recommendationCount + 1);
+    const initial = await search.boundingBox();
+    if (!initial) throw new Error("搜索框不可见");
+    const searchCount = await getInvokeCount(page, "search_books");
+
+    await search.fill("深度工作");
+    await expect(seeds).toBeVisible();
+    await expect(search).toBeFocused();
+    expect(await getInvokeCount(page, "search_books")).toBe(searchCount);
+    await expect.poll(async () => {
+      const current = await search.boundingBox();
+      return current ? Math.max(Math.abs(current.x - initial.x), Math.abs(current.y - initial.y)) : Infinity;
+    }).toBeLessThanOrEqual(1);
+
+    await search.press("Enter");
+    await expect.poll(() => getInvokeCount(page, "search_books")).toBe(searchCount + 1);
+    await expect(seeds).toHaveCount(0);
+    await expect.poll(async () => {
+      const current = await search.boundingBox();
+      return current ? Math.max(Math.abs(current.x - initial.x), Math.abs(current.y - initial.y)) : Infinity;
+    }).toBeLessThanOrEqual(1);
+    await search.fill("");
+    await expect(seeds).toHaveCount(0);
+    await page.getByRole("button", { name: "清空搜索" }).click();
+    await expect(seeds).toBeVisible();
+    await expect(search).toBeFocused();
+  });
+
+  test("发现页失败后可重搜，翻页沿用已提交的关键词和范围", async ({ page }) => {
+    await installTauriMock(page);
+    await page.goto("/");
+    await page.evaluate(() => {
+      const bridge = (window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+      }).__TAURI_INTERNALS__;
+      const invoke = bridge.invoke.bind(bridge);
+      let searchCalls = 0;
+      bridge.invoke = async (command, args) => {
+        const response = await invoke(command, args);
+        if (command !== "search_books") return response;
+        if (++searchCalls === 1) throw { message: "测试搜索暂时失败" };
+        const payload = response as { result: { hasMore: boolean } };
+        return { ...payload, result: { ...payload.result, hasMore: searchCalls === 2 } };
+      };
+    });
+    await openPrimaryNav(page, "发现");
+    const search = page.getByRole("textbox", { name: "搜索书名、作者或主题" });
+    const scopes = page.getByRole("group", { name: "搜索范围" });
+    await scopes.getByRole("button", { name: "电子书", exact: true }).click();
+    await search.fill("三体");
+    await search.press("Enter");
+    await expect(page.getByText("测试搜索暂时失败")).toBeVisible();
+    await search.press("Enter");
+    await expect(page.getByRole("heading", { name: "2 条可浏览结果" })).toBeVisible();
+    await expect(page.getByText("测试搜索暂时失败")).toHaveCount(0);
+    await search.fill("草稿关键词");
+    await scopes.getByRole("button", { name: "听书", exact: true }).click();
+    await expect.poll(() => getInvokeCount(page, "search_books")).toBe(2);
+    await page.locator(".search-results").getByRole("button", { name: "加载更多", exact: true }).click();
+    await expect.poll(() => getLastInvokeArgs(page, "search_books")).toMatchObject({ keyword: "三体", scope: 10, maxIdx: 2 });
+    await expect(page.getByText("已提交：三体 · 电子书")).toBeVisible();
   });
 
   test("成果按书聚合展示并可查看书籍成果详情", async ({ page }) => {
@@ -1959,6 +2632,14 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByLabel("阅读指南成果状态")).toContainText("本书指南");
     await expect(page.getByLabel("阅读指南成果状态")).toContainText("跨书路线");
     await expect(page.getByLabel("阅读指南成果状态")).toContainText("最近更新");
+    await expect(page.getByRole("heading", { name: "阅读指南", level: 2, exact: true })).toHaveCount(1);
+    const results = page.getByLabel("已生成阅读指南", { exact: true });
+    await expect(results).toBeVisible();
+    await expect(page.getByLabel("阅读工作流模板")).toBeVisible();
+    expect(await results.evaluate((section) => {
+      const templates = document.querySelector('[aria-label="阅读工作流模板"]');
+      return templates !== null && Boolean(section.compareDocumentPosition(templates) & Node.DOCUMENT_POSITION_FOLLOWING);
+    })).toBe(true);
 
     const deepWorkAsset = page.locator(".ai-asset-card").filter({ hasText: "深度工作" });
     await expect(deepWorkAsset).toContainText("书籍复盘");
@@ -1966,14 +2647,22 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(deepWorkAsset).toContainText("1 条跨书路线");
     await expect(deepWorkAsset).toContainText("建议更新");
     await expect(deepWorkAsset).toContainText("进度 42%");
+    const typeFilters = page.getByRole("group", { name: "按成果类型筛选" });
+    await typeFilters.getByRole("button", { name: "跨书路线", exact: true }).click();
+    await expect(typeFilters.getByRole("button", { name: "跨书路线", pressed: true })).toBeVisible();
+    await expect(deepWorkAsset).toBeVisible();
+    await page.getByRole("textbox", { name: "搜索阅读成果" }).fill("没有这个书名");
+    await expect(page.getByLabel("筛选无阅读成果")).toBeVisible();
+    await expect(deepWorkAsset).toHaveCount(0);
+    await page.getByRole("textbox", { name: "搜索阅读成果" }).fill("");
     await deepWorkAsset.click();
 
-    await expect(page.getByLabel("书籍阅读成果详情")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
+    const assetDetail = page.getByLabel("书籍阅读成果详情");
+    await expect(assetDetail).toBeVisible();
+    await expect(assetDetail.getByRole("heading", { name: "深度工作", exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: /阅读指南 1/ })).toBeVisible();
-    await expect(page.getByRole("tab", { name: /跨书路线 2/ })).toBeVisible();
+    await expect(page.getByRole("tab", { name: /跨书路线 2/, selected: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: /书籍复盘 1/ })).toBeVisible();
-    await page.getByRole("tab", { name: /跨书路线 2/ }).click();
     const crossRouteSection = page.getByRole("region", { name: "跨书路线", exact: true });
     await expect(crossRouteSection).toContainText("以本书为起点的跨书路线");
     await expect(crossRouteSection).toContainText("包含本书的其他路线");
@@ -2060,15 +2749,15 @@ test.describe("个人阅读管理应用 smoke", () => {
     await installTauriMock(page, { hasImaCredential: true });
     await page.goto("/");
 
-    await expect(page.getByLabel("应用窗口控制").getByText("个人阅读管理")).toBeVisible();
-    await expect(page.getByLabel("核心指标").getByText("书架条目")).toBeVisible();
-    await expect(page.locator(".dashboard-status-strip")).toContainText("已连接本地阅读工作台");
-    await expect(page.locator(".dashboard-status-strip").getByRole("button", { name: "打开设置" })).toBeVisible();
+    await expect(page.getByLabel("应用窗口控制").getByText("WxReadMaster")).toBeVisible();
+    await expect(page.getByLabel("书架摘要")).toContainText("书架条目");
+    await expect(page.getByLabel("总览状态")).toContainText("已连接本地阅读工作台");
+    await expect(page.getByLabel("总览状态").getByRole("button", { name: "打开设置" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "今日最值得做" })).toBeVisible();
-    await expect(page.getByLabel("今日可做")).toContainText("继续看《深度工作》");
-    await expect(page.getByLabel("今日可做")).toContainText("复盘《代码整洁之道》");
-    await expect(page.getByLabel("今日可做")).toContainText("查看候选《月亮与六便士》");
-    await expect(page.getByLabel("今日可做")).toContainText("查看书籍复盘");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("继续看《深度工作》");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("复盘《代码整洁之道》");
+    await expect(page.getByLabel("今日阅读工作台")).toContainText("执行统计建议");
+    await expect(page.getByRole("navigation", { name: "总览快捷入口" }).getByRole("button")).toHaveCount(4);
     await expect(page.getByRole("heading", { name: "继续读、待整理和候选书" })).toBeVisible();
     await expect(page.getByLabel("本地阅读队列")).toContainText("只读取本机缓存和本地整理状态");
     await expect(page.getByLabel("继续读")).toContainText("深度工作");
@@ -2081,13 +2770,13 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.getByLabel("本地候选").getByRole("button", { name: /月亮与六便士/ }).click();
     await expect(page.getByRole("heading", { name: "月亮与六便士" })).toBeVisible();
     await openPrimaryNav(page, "总览");
-    await page.getByLabel("今日可做").getByRole("button", { name: /继续看《深度工作》/ }).click();
+    await page.getByLabel("今日阅读工作台").getByRole("button", { name: /继续看《深度工作》/ }).click();
     await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
     await expect(page.getByLabel("阅读进度")).toContainText("42%");
     await openPrimaryNav(page, "总览");
-    await expect(page.getByRole("heading", { name: "最近打开的内容" })).toBeVisible();
-    await expect(page.getByLabel("最近阅读内容").getByRole("button", { name: /深度工作/ })).toBeVisible();
-    await page.getByLabel("最近阅读内容").getByRole("button", { name: /深度工作/ }).click();
+    await expect(page.getByLabel("微信读书概况").getByRole("heading", { name: "最近阅读" })).toBeVisible();
+    await expect(page.getByLabel("最近电子书进度").getByRole("button", { name: /深度工作/ })).toBeVisible();
+    await page.getByLabel("最近电子书进度").getByRole("button", { name: /深度工作/ }).click();
     await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
     await expect(page.getByLabel("阅读进度")).toContainText("42%");
     await openPrimaryNav(page, "总览");
@@ -2099,10 +2788,10 @@ test.describe("个人阅读管理应用 smoke", () => {
     await openShelfSubNav(page, "微信书架");
     await expect(page.getByLabel("书架子菜单").getByRole("button", { name: "微信书架" })).toBeVisible();
     await expect(page.getByLabel("书架子菜单").getByRole("button", { name: "候选书架" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "我的微信读书书架" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
     await openPrimaryNav(page, "书架");
     await expect(page.getByLabel("书架子菜单")).toHaveCount(0);
-    await expect(page.getByRole("heading", { name: "我的微信读书书架" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
     await openPrimaryNav(page, "书架");
     await expect(page.getByLabel("书架子菜单").getByRole("button", { name: "微信书架" })).toBeVisible();
     const shelfSearchInput = page.getByPlaceholder("按书名、作者或分类筛选书架");
@@ -2145,7 +2834,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(historyAlbumCard.getByRole("menu", { name: "中国通史 操作菜单" })).toHaveCount(0);
     await historyAlbumCard.getByRole("button", { name: "中国通史 更多操作" }).click();
     await historyAlbumCard.getByRole("menuitem", { name: "去发现页搜索" }).click();
-    await expect(page.getByRole("heading", { name: "发现下一本书" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "发现", level: 2, exact: true })).toBeVisible();
     await expect(page.getByPlaceholder("输入书名、作者、主题，或试试“听书/网文/全文”")).toHaveValue("中国通史");
     await openShelfSubNav(page, "微信书架");
     await historyAlbumCard.getByRole("button", { name: "中国通史 更多操作" }).click();
@@ -2207,7 +2896,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByLabel("通知").getByText("已从候选书架移除《中国通史》")).toBeVisible();
     await expect(historyCandidateCard).toHaveCount(0);
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /深度工作/ }).click();
+    await openBookDetailFromShelf(page, /深度工作/);
     await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
     await expect(page.getByLabel("阅读进度")).toContainText("42%");
     await expect(page.getByRole("heading", { name: "2 个章节" })).toBeVisible();
@@ -2310,7 +2999,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await openPrimaryNav(page, "笔记");
     await expect(page.getByRole("heading", { name: "笔记中心" })).toBeVisible();
     await expect(page.getByLabel("笔记统计")).toContainText("想法");
-    await expect(page.getByRole("heading", { name: "优先整理这些有想法的书" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "建议复盘", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "全部笔记书籍" })).toBeVisible();
     const notesSearchInput = page.getByPlaceholder("按书名或作者筛选笔记");
     await expect(page.getByLabel("有笔记的书").getByRole("button", { name: /深度工作/ })).toBeVisible();
@@ -2508,7 +3197,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByRole("heading", { name: "章节视图" })).toBeVisible();
 
     await openPrimaryNav(page, "统计");
-    await expect(page.getByRole("heading", { name: /阅读报告$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "阅读统计", level: 2 })).toBeVisible();
     await expect(page.getByLabel("统计摘要").getByText("总时长")).toBeVisible();
     await expect(page.getByRole("heading", { name: "按天阅读时间" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "这组数据说明什么" })).toBeVisible();
@@ -2523,7 +3212,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByLabel("读得最多")).toContainText("有声内容");
     await expect(page.getByLabel("读得最多")).not.toContainText("未命名内容");
     await page.getByRole("button", { name: "查看完整复盘" }).click();
-    await expect(page.getByRole("heading", { name: /阅读复盘$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "阅读报告", exact: true })).toBeVisible();
     await openPrimaryNav(page, "统计");
     await page.getByRole("tab", { name: /总计/ }).click();
     await expect(page.getByRole("heading", { name: "长期阅读成果" })).toBeVisible();
@@ -2531,7 +3220,7 @@ test.describe("个人阅读管理应用 smoke", () => {
 
     await openReadingReviewSubNav(page, "书籍复盘");
     await expect(page.locator(".sidebar").getByRole("button", { name: "书籍复盘" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "把单本笔记整理成阅读报告" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "书籍复盘", exact: true })).toBeVisible();
     await expect(page.getByLabel("阅读工作流模板")).toContainText("整理一本书");
     await expect(page.getByLabel("阅读工作流模板")).toContainText("决定下一本");
     const reviewAssetProgress = page.getByLabel("复盘进度");
@@ -2552,16 +3241,16 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByRole("heading", { name: "《深度工作》书籍复盘" })).toBeVisible();
     await expect(page.getByLabel("书籍复盘数据边界")).toContainText("本地缓存");
     await page.getByRole("button", { name: "返回成果" }).click();
-    await expect(page.getByRole("heading", { name: "把单本笔记整理成阅读报告" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "书籍复盘", exact: true })).toBeVisible();
     await page.getByLabel("建议生成复盘").getByRole("button", { name: /三体/ }).click();
     await expect(page.getByRole("heading", { name: "《三体》书籍复盘" })).toBeVisible();
     await expect(page.getByText("点击“生成快速复盘”后，会使用当前书笔记生成有限样本复盘。")).toBeVisible();
     await expect(page.getByLabel("书籍复盘数据边界")).toContainText("待生成");
     await expect(page.getByRole("button", { name: "生成快速复盘", exact: true })).toBeEnabled();
     await page.getByRole("button", { name: "返回成果" }).click();
-    await expect(page.getByRole("heading", { name: "把单本笔记整理成阅读报告" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "书籍复盘", exact: true })).toBeVisible();
     await openReadingReviewSubNav(page, "阅读报告");
-    await expect(page.getByRole("heading", { name: /阅读复盘$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "阅读报告", exact: true })).toBeVisible();
     await expect(page.getByRole("heading", { name: "按阶段看阅读变化" })).toBeVisible();
     await expect(page.getByText("本月阅读集中在少数高投入内容，整体节奏稳定。")).toBeVisible();
     await expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
@@ -2597,7 +3286,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByRole("button", { name: "导出报告" })).toBeFocused();
 
     await page.getByRole("tab", { name: /总计/ }).click();
-    await expect(page.getByRole("heading", { name: "长期阅读画像" })).toBeVisible();
+    await expect(page.getByLabel("复盘时间锚点").getByRole("heading", { name: "全部历史" })).toBeVisible();
     await page.getByRole("button", { name: "导出报告" }).click();
     const overallExportDialog = page.getByRole("dialog", { name: "导出报告" });
     await expect(overallExportDialog).toContainText("Ima");
@@ -2648,25 +3337,25 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(await getInvokeCount(page, "get_book_notes")).toBe(bookNotesCallCount);
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByRole("button", { name: /深度工作/ }).click();
+    await openBookDetailFromShelf(page, /深度工作/);
     await expect(page.getByLabel("阅读进度")).toContainText("42%");
     await expect(await getInvokeCount(page, "get_book_detail")).toBe(bookDetailCallCount);
 
     await openPrimaryNav(page, "统计");
-    await expect(page.getByRole("heading", { name: /阅读报告$/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "阅读统计", level: 2 })).toBeVisible();
     await expect(await getInvokeCount(page, "get_reading_stats")).toBeGreaterThanOrEqual(statsCallCount);
 
     await openPrimaryNav(page, "发现");
-    await expect(page.getByRole("heading", { name: /下一本书/ })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "先从自己已经读过的内容继续扩展" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "发现", level: 2, exact: true })).toBeVisible();
+    const shelfSeeds = page.getByLabel("从我的书架出发", { exact: true });
+    await expect(shelfSeeds).toBeVisible();
     await expect(page.getByText("先点左侧书架入口")).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "深度工作" }).first()).toBeVisible();
-    await page.getByRole("button", { name: "深度工作" }).first().click();
+    await shelfSeeds.getByRole("button", { name: /深度工作/ }).first().click();
     await expect(page.getByRole("heading", { name: "围绕《深度工作》继续找" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "相似书结果" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "球状闪电" })).toBeVisible();
     await page.getByRole("button", { name: "返回发现" }).click();
-    await expect(page.getByRole("heading", { name: /下一本书/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "发现", level: 2, exact: true })).toBeVisible();
     const discoverySearchInput = page.getByPlaceholder("输入书名、作者、主题，或试试“听书/网文/全文”");
     await expect(discoverySearchInput).toHaveValue("");
     await page.getByLabel("主题 chips").getByRole("button", { name: "AI" }).click();
@@ -2710,12 +3399,17 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(factorSection).toContainText("已读偏好与完成记录");
     await expect(factorSection).toContainText("阅读节奏与投入能力");
     await expect(factorSection).toContainText("近 30 天有 16 本阅读记录");
-    await expect(factorSection.getByLabel("近期阅读时间范围")).toHaveValue("auto");
-    await factorSection.getByLabel("近期阅读时间范围").selectOption("60");
+    const recentFactor = factorSection.getByRole("checkbox", { name: "近期阅读上下文" });
+    const recentRange = factorSection.getByRole("combobox", { name: "近期阅读时间范围" });
+    await expect(recentRange).toHaveValue("auto");
+    await expect(recentRange).toBeDisabled();
+    await expect(factorSection).toContainText("本次将使用：1 本候选书，0 项参考因子");
+    await recentFactor.check();
+    await expect(recentFactor).toBeChecked();
+    await expect(recentRange).toBeEnabled();
+    await recentRange.selectOption("60");
     await expect(factorSection).toContainText("近 60 天有 16 本阅读记录");
     await expect(factorSection).toContainText("已缓存统计可用");
-    await expect(factorSection).toContainText("本次将使用：1 本候选书，0 项参考因子");
-    await page.getByLabel("参考因子选择").getByRole("checkbox", { name: "近期阅读上下文" }).check();
     await page.getByLabel("参考因子选择").getByRole("checkbox", { name: "已读偏好与完成记录" }).check();
     await page.getByLabel("参考因子选择").getByRole("checkbox", { name: "阅读节奏与投入能力" }).check();
     await expect(factorSection).toContainText("本次将使用：1 本候选书，3 项参考因子");
@@ -2780,9 +3474,15 @@ test.describe("个人阅读管理应用 smoke", () => {
       },
       request: { targets: ["markdown"] }
     });
-    await page.getByRole("button", { name: "重新生成" }).click();
-    await expect(page.getByRole("dialog", { name: "调整选书决策输入范围" })).toContainText("步骤 1 / 3");
-    await page.getByRole("button", { name: "取消" }).click();
+    const regenerateDecision = page.getByRole("button", { name: "重新生成", exact: true });
+    await regenerateDecision.focus();
+    await page.keyboard.press("Enter");
+    const regenerateDialog = page.getByRole("dialog", { name: "调整选书决策输入范围" });
+    await expect(regenerateDialog).toContainText("步骤 1 / 3");
+    await expect(regenerateDialog.getByRole("button", { name: "关闭", exact: true })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(regenerateDialog).toHaveCount(0);
+    await expect(regenerateDecision).toBeFocused();
     await page.reload();
     await openShelfSubNav(page, "候选书架");
     await page.getByTestId("generate-book-decision").click();
@@ -2794,7 +3494,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.getByRole("button", { name: "取消" }).click();
     await expect(page.getByRole("heading", { name: "候选书架", exact: true })).toBeVisible();
     await openPrimaryNav(page, "发现");
-    await expect(page.getByRole("heading", { name: /下一本书/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "发现", level: 2, exact: true })).toBeVisible();
     await discoverySearchInput.evaluate((input) => {
       input.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
       input.dispatchEvent(new CompositionEvent("compositionupdate", { data: "ping" }));
@@ -2834,8 +3534,12 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByText("相似推荐接口暂时不可用，已改用书名搜索兜底。")).toBeVisible();
     await expect(page.getByRole("heading", { name: "2 条搜索兜底结果" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "黑暗森林" })).toBeVisible();
-    await page.getByRole("button", { name: "返回发现" }).click();
-    await expect(page.getByRole("heading", { name: /下一本书/ })).toBeVisible();
+    const backToDiscovery = page.getByRole("button", { name: "返回发现", exact: true });
+    await expect(backToDiscovery).toHaveCount(1);
+    await backToDiscovery.click();
+    await expect(page.getByRole("heading", { name: "发现", level: 2, exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "2 条可浏览结果" })).toBeVisible();
+    await expect(discoverySearchInput).toHaveValue("三体");
 
     await openPrimaryNav(page, "设置");
     await expect(page.getByRole("dialog", { name: "设置" })).toBeVisible();
@@ -2962,7 +3666,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await closeSettingsDiagnostics(page);
     await closeSettingsDialog(page);
     await openPrimaryNav(page, "书籍复盘");
-    await expect(page.getByLabel("已生成复盘")).toContainText("深度工作");
+    await expect(page.getByRole("region", { name: "已生成复盘", exact: true })).toContainText("深度工作");
     await page.getByRole("button", { name: "导出书籍复盘" }).click();
     const exportDialog = page.getByRole("dialog", { name: "导出书籍复盘" });
     await expect(exportDialog).toBeVisible();
@@ -3012,7 +3716,7 @@ test.describe("个人阅读管理应用 smoke", () => {
       }
     });
     await expect(await getInvokeCount(page, "summarize_book_notes")).toBe(0);
-    await page.getByLabel("已生成复盘").getByRole("button", { name: /深度工作/ }).click();
+    await page.getByRole("region", { name: "已生成复盘", exact: true }).getByRole("button", { name: /深度工作/ }).click();
     await expect(page.getByRole("heading", { name: "《深度工作》书籍复盘" })).toBeVisible();
     await expect(page.getByLabel("书籍复盘数据边界")).toContainText("本地缓存");
     await expect(await getInvokeCount(page, "summarize_book_notes")).toBe(0);
@@ -3124,6 +3828,99 @@ test.describe("个人阅读管理应用 smoke", () => {
     );
   });
 
+  for (const { width, theme, fontScale } of [
+    { width: 1440, theme: "light", fontScale: "normal" },
+    { width: 1024, theme: "dark", fontScale: "extraLarge" },
+    { width: 390, theme: "light", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", fontScale: "extraLarge" },
+  ]) {
+    test(`P1 候选书架布局 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installTauriMock(page, { manyCandidateBooks: true });
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, fontScale, density: width === 1440 ? "comfortable" : "compact" });
+      await page.goto("/");
+      await openShelfSubNav(page, "候选书架");
+
+      const shelf = page.getByRole("region", { name: "候选书架", exact: true });
+      const search = shelf.getByPlaceholder("按书名或作者筛选候选");
+      const decision = shelf.getByTestId("generate-book-decision");
+      const filters = shelf.getByLabel("候选来源筛选");
+      const list = shelf.getByLabel("候选书架条目");
+      await expect(page.getByRole("heading", { name: "候选书架", exact: true })).toHaveCount(1);
+      await expect(page.locator(".topbar")).toHaveCount(0);
+      await expect(list.getByRole("button", { name: /^追风筝的人/ })).toBeVisible();
+      const discover = shelf.getByRole("button", { name: "去发现页保存候选", exact: true });
+      await expect(discover).toHaveCount(1);
+      await expect(decision).toHaveClass("btn-primary");
+      await expect(discover).toHaveClass("btn-secondary");
+      await expect(decision).toBeInViewport({ ratio: 1 });
+      expect((await decision.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      for (const area of [shelf, shelf.locator("header"), search, filters, list]) {
+        await expect.poll(() => area.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+      }
+      await page.screenshot({ path: testInfo.outputPath(`candidate-${width}-${theme}.png`), animations: "disabled" });
+
+      const pending = filters.getByRole("button", { name: /^待确认/ });
+      await pending.click();
+      await expect(pending).toHaveAttribute("aria-pressed", "true");
+      await filters.getByRole("button", { name: /^全部/ }).click();
+      await search.fill("追风筝的人");
+      await expect(list.getByRole("button", { name: /^追风筝的人/ })).toBeVisible();
+      await expect(list.getByRole("button", { name: /^更多候选操作/ })).toHaveCount(1);
+      await shelf.getByRole("button", { name: "清空", exact: true }).click();
+      await expect(search).toHaveValue("");
+      await decision.click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+    });
+  }
+
+  test("P1 本地书库窄屏文件选择与路径导入共用前端导入流程", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await installTauriMock(page);
+    await page.goto("/");
+    await openShelfSubNav(page, "本地书库");
+    const library = page.getByRole("region", { name: "本地书库", exact: true });
+    await page.evaluate(() => {
+      const internals = window.__TAURI_INTERNALS__;
+      const originalInvoke = internals.invoke.bind(internals);
+      internals.invoke = async (command, args, options) => {
+        if (command === "choose_local_book_file" || command === "import_local_book") {
+          window.__e2eInvokeCounts[command] = (window.__e2eInvokeCounts[command] || 0) + 1;
+          window.__e2eInvokeArgs[command] = args ?? {};
+          if (command === "choose_local_book_file") return "C:/Books/fixture.txt";
+          const path = (args as { input: { filePath: string } }).input.filePath;
+          return {
+            book: {
+              id: path, source: "local", title: path.endsWith(".md") ? "路径导入样本" : "文件选择样本",
+              format: path.endsWith(".md") ? "markdown" : "txt", fileHash: path, fileSize: 128,
+              storagePath: path, importedAt: "2026-12-04T00:00:00Z", updatedAt: "2026-12-04T00:00:00Z"
+            },
+            wasAlreadyImported: false
+          };
+        }
+        if (command === "get_local_reading_progress") return null;
+        return originalInvoke(command, args, options);
+      };
+    });
+
+    const choose = library.getByRole("button", { name: "选择文件", exact: true });
+    await expect(choose).toHaveCount(1);
+    await choose.click();
+    await expect(library.getByRole("button", { name: /文件选择样本 TXT/ })).toBeVisible();
+    expect(await getInvokeCount(page, "choose_local_book_file")).toBe(1);
+    expect(await getLastInvokeArgs(page, "import_local_book")).toEqual({ input: { filePath: "C:/Books/fixture.txt" } });
+
+    const path = library.getByPlaceholder("C:/Books/example.epub");
+    await path.fill("  C:/Books/fixture.md  ");
+    await library.getByRole("button", { name: "导入路径" }).click();
+    await expect(library.getByRole("button", { name: /路径导入样本 Markdown/ })).toBeVisible();
+    await expect(path).toHaveValue("");
+    expect(await getInvokeCount(page, "import_local_book")).toBe(2);
+    expect(await getLastInvokeArgs(page, "import_local_book")).toEqual({ input: { filePath: "C:/Books/fixture.md" } });
+  });
+
   test("选书决策候选池可搜索第九本以后但最多纳入八本", async ({ page }) => {
     await installTauriMock(page, { manyCandidateBooks: true });
     await page.goto("/");
@@ -3194,6 +3991,91 @@ test.describe("个人阅读管理应用 smoke", () => {
     });
   });
 
+  for (const { width, theme, fontScale } of [
+    { width: 1440, theme: "light", fontScale: "normal" },
+    { width: 1024, theme: "dark", fontScale: "extraLarge" },
+    { width: 390, theme: "light", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", fontScale: "extraLarge" },
+  ]) {
+    test(`P1 单本笔记样板 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installTauriMock(page, { bookNotesMode: "manyChapters", longNoteCardContent: true });
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, fontScale, density: width === 1440 ? "comfortable" : "compact" });
+      await page.goto("/");
+      await openPrimaryNav(page, "笔记");
+      await page.getByLabel("有笔记的书").getByRole("button", { name: /深度工作/ }).click();
+      const book = page.getByRole("region", { name: "单本笔记", exact: true });
+      const notes = book.getByLabel("笔记内容");
+      const directoryToggle = book.getByRole("button", { name: "章节目录" });
+      const directory = book.getByRole("navigation", { name: "章节快速目录" });
+      const stats = book.getByRole("region", { name: "笔记统计与复盘信息" });
+      const resetScroll = () => book.getByRole("button", { name: "返回笔记中心" }).evaluate((button) => {
+        button.scrollIntoView({ block: "start", behavior: "instant" });
+      });
+      const assertNoOverflow = async () => {
+        expect(await book.evaluate((root) => [root, root.closest(".workspace"), document.documentElement]
+          .every((node) => node && node.scrollWidth <= node.clientWidth))).toBe(true);
+      };
+      const capture = async (view: string) => {
+        const path = testInfo.outputPath(`book-notes-${width}-${theme}-${view}.png`);
+        await page.screenshot({ path, animations: "disabled" });
+        await testInfo.attach(view, { path, contentType: "image/png" });
+      };
+
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      await expect(notes.locator(".highlight-card").first()).toBeInViewport({ ratio: 0.4 });
+      await expect(directoryToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(directory).toHaveCount(0);
+      expect((await notes.boundingBox())!.y).toBeLessThan((await stats.boundingBox())!.y);
+      await assertNoOverflow();
+      await capture("chapters");
+
+      await directoryToggle.press("Enter");
+      await expect(directory.getByRole("button")).toHaveCount(18);
+      expect(await directory.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
+      await assertNoOverflow();
+      if (width === 1440) await capture("directory");
+      const directoryEntry = directory.getByRole("button", { name: /第七章/ });
+      const target = notes.getByRole("button", { name: /书内章节 第七章/ });
+      await expect(target).toHaveAttribute("aria-expanded", "false");
+      await directoryEntry.press("Enter");
+      await expect(target).toBeFocused();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(target).toHaveAttribute("aria-expanded", "true");
+      await expect(directoryToggle).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("Tab");
+      await expect(notes.getByRole("region", { name: /第七章/ }).getByRole("button", { name: "定位原文" }).first()).toBeFocused();
+
+      await notes.getByRole("tab", { name: "只看有想法" }).click();
+      await expect(directoryToggle).toHaveAttribute("aria-expanded", "false");
+      await expect(notes.locator(".note-group")).toHaveCount(6);
+      await directoryToggle.click();
+      expect(await directory.getByRole("button").evaluateAll((buttons) =>
+        buttons.map((button) => button.getAttribute("aria-controls")))).toEqual(
+        await notes.locator(".note-group-heading").evaluateAll((buttons) => buttons.map((button) => button.id))
+      );
+      await notes.getByRole("button", { name: "展开全部" }).click();
+      await expect(notes.locator(".note-group.is-expanded")).toHaveCount(6);
+      await notes.getByRole("button", { name: "收起全部" }).click();
+      await expect(notes.locator(".note-group.is-expanded")).toHaveCount(0);
+
+      await book.getByRole("tab", { name: "卡片", exact: true }).click();
+      await expect(book.locator(".note-card")).toHaveCount(24);
+      await book.getByRole("tab", { name: "想法", exact: true }).click();
+      await expect(book.locator(".note-card--thought")).toHaveCount(6);
+      await expect(book.locator(".note-card--highlight")).toHaveCount(0);
+      await book.getByRole("tab", { name: "最新" }).click();
+      await expect(book.locator(".note-card").first()).toContainText("章节 16 · 阅读记录");
+      await resetScroll();
+      await assertNoOverflow();
+      await capture("cards");
+      await book.getByRole("button", { name: "返回笔记中心" }).click();
+      await expect(page.getByRole("heading", { name: "笔记中心" })).toBeVisible();
+    });
+  }
+
   test("笔记页顶部同步和导出操作保持右侧聚合布局", async ({ page }) => {
     await installTauriMock(page);
     await page.goto("/");
@@ -3230,41 +4112,108 @@ test.describe("个人阅读管理应用 smoke", () => {
     expect(layout.rightInset).toBeLessThanOrEqual(28);
   });
 
-  test("笔记页搜索框和书架卡片填满可用内容宽度", async ({ page }) => {
+  test("笔记中心搜索与书库优先，满行铺齐且单条结果保持列宽", async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 1440, height: 960 });
-    await installTauriMock(page);
+    await installTauriMock(page, { notebookLayoutFixture: true });
     await page.goto("/");
 
     await openPrimaryNav(page, "笔记");
     await expect(page.getByRole("heading", { name: "笔记中心" })).toBeVisible();
 
+    await expect(page.getByRole("region", { name: "建议复盘" })).toBeVisible();
     const layout = await page.locator(".notes-page").evaluate((notesPage) => {
-      const searchField = notesPage.querySelector<HTMLElement>(".notes-search-field");
-      const notebookGrid = notesPage.querySelector<HTMLElement>(".notebook-grid");
-      const notebookCards = Array.from(notesPage.querySelectorAll<HTMLElement>(".notebook-card"));
-      const lastNotebookCard = notebookCards.at(-1);
-
-      if (!searchField || !notebookGrid || !lastNotebookCard) {
-        throw new Error("笔记页宽度验证所需元素缺失");
-      }
-
-      const pageRect = notesPage.getBoundingClientRect();
-      const searchRect = searchField.getBoundingClientRect();
-      const gridRect = notebookGrid.getBoundingClientRect();
-      const lastCardRect = lastNotebookCard.getBoundingClientRect();
-
+      const rect = (selector: string) => {
+        const element = notesPage.querySelector<HTMLElement>(selector);
+        if (!element) throw new Error(`缺少 ${selector}`);
+        return element.getBoundingClientRect();
+      };
+      const search = rect(".notes-search-field");
+      const library = rect(".notes-library");
+      const grid = rect(".notebook-grid");
+      const cards = Array.from(notesPage.querySelectorAll(".notebook-card"), (card) => card.getBoundingClientRect());
+      const firstRow = cards.filter((card) => Math.abs(card.top - cards[0].top) <= 1);
       return {
-        searchRightGap: Math.round(pageRect.right - searchRect.right),
-        gridRightGap: Math.round(gridRect.right - lastCardRect.right),
-        hasHorizontalOverflow: notebookGrid.scrollWidth > notebookGrid.clientWidth
+        cardCount: cards.length,
+        firstRowCount: firstRow.length,
+        firstRowCardWidth: firstRow[0].width,
+        firstRowRightGap: grid.right - firstRow[firstRow.length - 1].right,
+        searchRightGap: Math.abs(notesPage.getBoundingClientRect().right - search.right),
+        searchFirst: search.bottom <= library.top,
+        libraryFirst: library.bottom <= rect(".notes-summary-row").top && library.bottom <= rect(".notes-review-panel").top,
+        hasHorizontalOverflow: notesPage.scrollWidth > notesPage.clientWidth
       };
     });
 
-    expect(Math.abs(layout.searchRightGap)).toBeLessThanOrEqual(1);
-    expect(Math.abs(layout.gridRightGap)).toBeLessThanOrEqual(1);
+    expect(layout.searchRightGap).toBeLessThanOrEqual(1);
+    expect(layout.searchFirst).toBe(true);
+    expect(layout.libraryFirst).toBe(true);
+    expect(layout.cardCount).toBe(10);
+    expect(layout.firstRowCount).toBeGreaterThanOrEqual(3);
+    expect(Math.abs(layout.firstRowRightGap)).toBeLessThanOrEqual(1);
     expect(layout.hasHorizontalOverflow).toBe(false);
-    await page.screenshot({ path: "output/notes-layout-fixed.png", fullPage: true });
+    const screenshot = testInfo.outputPath("notes-1440-full-grid.png");
+    await page.screenshot({ path: screenshot, animations: "disabled" });
+    await testInfo.attach("笔记书库满行", { path: screenshot, contentType: "image/png" });
+
+    await page.getByRole("textbox", { name: "按书名或作者筛选笔记" }).fill("深度工作");
+    const cards = page.locator(".notebook-grid > .notebook-card");
+    await expect(cards).toHaveCount(1);
+    expect(Math.abs((await cards.boundingBox())!.width - layout.firstRowCardWidth)).toBeLessThanOrEqual(1);
   });
+
+  for (const { width, theme, density, fontScale } of [
+    { width: 1440, theme: "light", density: "comfortable", fontScale: "normal" },
+    { width: 1024, theme: "dark", density: "compact", fontScale: "extraLarge" },
+    { width: 390, theme: "light", density: "compact", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", density: "compact", fontScale: "extraLarge" },
+  ]) {
+    test(`P1 笔记中心样板 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installTauriMock(page);
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, density, fontScale });
+      await page.goto("/");
+      await openPrimaryNav(page, "笔记");
+      const notes = page.getByRole("region", { name: "笔记中心" });
+      const mainTitles = page.getByRole("main").getByRole("heading", { level: 2 });
+      await expect(mainTitles).toHaveText(["笔记中心"]);
+      await expect(notes.locator(".browse-page-header").getByRole("button", { name: "同步笔记" })).toBeEnabled();
+      if (width === 390) {
+        const trigger = notes.locator(".mobile-sidebar-trigger");
+        await trigger.click();
+        await expect(trigger).toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Escape");
+        await expect(trigger).toBeFocused();
+      }
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      await expect(page.getByRole("region", { name: "建议复盘" })).toBeVisible();
+      const search = notes.getByRole("textbox", { name: "按书名或作者筛选笔记" });
+      const books = notes.getByRole("region", { name: "有笔记的书" });
+      await expect(books.getByRole("button", { name: /深度工作/ })).toBeInViewport();
+      const sync = notes.getByRole("button", { name: "同步笔记", exact: true });
+      await expect(sync).toHaveCount(1);
+      await expect(sync).toBeEnabled();
+      await expect(notes.getByRole("button", { name: "批量导出", exact: true })).toBeEnabled();
+      expect((await sync.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      const overflow = await notes.evaluate((root) => ({
+        page: root.scrollWidth - root.clientWidth,
+        grid: (root.querySelector(".notebook-grid")?.scrollWidth ?? 0) -
+          (root.querySelector(".notebook-grid")?.clientWidth ?? 0),
+        viewport: document.documentElement.scrollWidth - window.innerWidth,
+      }));
+      expect(overflow).toEqual({ page: 0, grid: 0, viewport: 0 });
+      const screenshot = testInfo.outputPath(`notes-${width}-${theme}.png`);
+      await page.screenshot({ path: screenshot, animations: "disabled" });
+      await testInfo.attach("笔记中心首屏", { path: screenshot, contentType: "image/png" });
+      await search.press("Tab");
+      await expect(books.getByRole("button", { name: /深度工作/ })).toBeFocused();
+      await search.fill("不存在的书籍名称");
+      await expect(notes.getByRole("region", { name: "筛选无结果" })).toBeVisible();
+      await notes.getByRole("button", { name: "清空搜索" }).click();
+      await expect(books.getByRole("button", { name: /深度工作/ })).toBeVisible();
+    });
+  }
 
   test("笔记页搜索支持中文输入法并筛选书籍", async ({ page }) => {
     await installTauriMock(page);
@@ -3318,26 +4267,62 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByLabel("有笔记的书").getByRole("button", { name: /深度工作/ })).toHaveCount(0);
   });
 
+  test("笔记批量导出首次预检失败后可在弹窗内重试", async ({ page }) => {
+    await installTauriMock(page, { failBulkExportPreflightOnce: true });
+    await page.goto("/");
+
+    await openPrimaryNav(page, "笔记");
+    await page.getByRole("button", { name: "批量导出", exact: true }).click();
+
+    const dialog = page.getByRole("dialog", { name: "批量导出向导" });
+    const error = dialog.getByRole("alert");
+    const start = dialog.getByRole("button", { name: "开始导出", exact: true });
+    await expect(error.getByRole("heading", { name: "批量导出预检失败" })).toBeVisible();
+    await expect(error).toContainText("读取本地导出清单失败，请稍后重试。");
+    await expect(start).toHaveCount(0);
+    expect(await getInvokeCount(page, "preflight_bulk_export")).toBe(1);
+
+    await dialog.getByRole("button", { name: "重试预检", exact: true }).click();
+
+    await expect(error).toHaveCount(0);
+    await expect(dialog.getByLabel("导出设置")).toBeVisible();
+    const preflight = dialog.getByLabel("批量导出书籍预检");
+    await expect(preflight).toContainText("深度工作");
+    await expect(preflight).toContainText("三体");
+    await expect(start).toBeEnabled();
+    expect(await getInvokeCount(page, "preflight_bulk_export")).toBe(2);
+    expect(await getInvokeCount(page, "export_bulk_notes")).toBe(0);
+  });
+
   test("批量导出进行中在弹窗顶部显示明确状态", async ({ page }) => {
     await installTauriMock(page);
     await page.goto("/");
 
     await openPrimaryNav(page, "笔记");
     await page.getByRole("button", { name: "批量导出" }).click();
-    await expect(page.getByRole("dialog", { name: "批量导出向导" })).toBeVisible();
-    await page.getByLabel("导出策略").getByText("先同步缺失笔记再导出").click();
+    const dialog = page.getByRole("dialog", { name: "批量导出向导" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByLabel("导出策略").getByText("先同步缺失笔记再导出").click();
     await page.evaluate(() => {
       window.__e2eDelayBulkExportUntilCancel = true;
     });
-    await page.getByRole("button", { name: "开始导出" }).click();
+    await dialog.getByRole("button", { name: "开始导出" }).click();
 
-    const status = page.getByLabel("批量导出状态");
+    const status = dialog.getByLabel("批量导出状态");
     await expect(status).toBeVisible();
     await expect(status).toContainText("正在同步缺失笔记并导出");
     await expect(status).toContainText("同步并发 2");
-    await expect(status.getByRole("button", { name: "停止后续同步" })).toBeVisible();
+    const stop = status.getByRole("button", { name: "停止后续同步" });
+    await expect(stop).toBeEnabled();
 
-    const progress = page.getByLabel("批量导出同步进度");
+    await stop.focus();
+    await page.keyboard.press("Escape");
+    await expect(status).toBeVisible();
+    await page.locator(".bulk-export-backdrop").click({ position: { x: 4, y: 4 } });
+    await expect(status).toBeVisible();
+    expect(await getInvokeCount(page, "cancel_bulk_export")).toBe(0);
+
+    const progress = dialog.getByLabel("批量导出同步进度");
     await expect(progress).toBeVisible();
     await expect(progress).toContainText("同步进度");
     await expect(progress).toContainText("1 / 2");
@@ -3366,8 +4351,8 @@ test.describe("个人阅读管理应用 smoke", () => {
       expect(item.display).toBe("flex");
     }
 
-    await status.getByRole("button", { name: "停止后续同步" }).click();
-    await expect(page.getByLabel("批量导出报告")).toContainText("用户已取消，未开始同步。");
+    await stop.click();
+    await expect(dialog.getByLabel("批量导出报告")).toContainText("用户已取消，未开始同步。");
   });
 
   test("批量导出弹窗按设置导出结果分阶段展示", async ({ page }) => {
@@ -3397,6 +4382,26 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByLabel("正在预检批量导出")).toHaveCount(0);
     await expect(page.getByLabel("导出设置")).toHaveCount(0);
     await expect(page.getByLabel("批量导出书籍预检")).toHaveCount(0);
+  });
+
+  test("短窗口批量导出结果可以滚到最后一本且底栏可操作", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 390, height: 470 });
+    await installTauriMock(page, { longBulkExportList: true });
+    await page.goto("/");
+    await openPrimaryNav(page, "笔记");
+    await page.getByRole("button", { name: "批量导出", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "批量导出向导" });
+    await dialog.getByRole("button", { name: "开始导出", exact: true }).click();
+    const result = dialog.getByLabel("批量导出报告");
+    await expect(result.getByText("批量导出测试书 28", { exact: true })).toHaveCount(1);
+    const body = dialog.locator(".notes-bulk-export-body");
+    await expect(body).toBeFocused();
+    await page.keyboard.press("End");
+    await expect.poll(() => body.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+    await expect(result.getByText("批量导出测试书 28", { exact: true })).toBeInViewport();
+    const actions = dialog.locator(".bulk-export-actions");
+    await expect(actions).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: testInfo.outputPath("notes-bulk-results-390.png") });
   });
 
   test("批量导出同步失败后可单本重试", async ({ page }) => {
@@ -3871,12 +4876,12 @@ test.describe("个人阅读管理应用 smoke", () => {
     await installTauriMock(page);
     await page.goto("/");
 
-    await expect(page.getByLabel("应用窗口控制").getByText("个人阅读管理")).toBeVisible();
+    await expect(page.getByLabel("应用窗口控制").getByText("WxReadMaster")).toBeVisible();
     await expect(page.getByLabel("阅读总览")).toContainText("已连接本地阅读工作台");
     await expectNoHorizontalOverflow(page);
 
     await openPrimaryNav(page, "发现");
-    await expect(page.getByRole("heading", { name: "在自己的阅读宇宙里找下一本书" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "发现", exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);
 
     await openPrimaryNav(page, "设置");
@@ -3888,6 +4893,66 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByRole("dialog", { name: "确认清除本地缓存？" })).toBeVisible();
     await expectNoHorizontalOverflow(page);
   });
+
+  test("阅读指南空态提供直达书架的主入口", async ({ page }) => {
+    await installTauriMock(page, { emptyData: true });
+    await page.goto("/");
+    await openReadingReviewSubNav(page, "阅读指南");
+    const empty = page.getByLabel("暂无阅读指南成果");
+    const action = empty.getByRole("button", { name: "去书架选一本书" });
+    await expect(action).toBeVisible();
+    await action.click();
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
+  });
+
+  test("窄屏阅读指南保留主导航，成果在模板之前且无横向溢出", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 640 });
+    await installTauriMock(page);
+    await page.goto("/");
+    await openReadingReviewSubNav(page, "阅读指南");
+
+    const title = page.getByRole("heading", { name: "阅读指南", level: 2, exact: true });
+    await expect(title).toHaveCount(1);
+    await expect(title).toBeVisible();
+    const entry = page.locator(".ai-asset-card").filter({ hasText: "深度工作" });
+    await expect(entry).toBeVisible();
+    const template = page.getByLabel("阅读工作流模板");
+    expect((await entry.boundingBox())!.y).toBeLessThan((await template.boundingBox())!.y);
+    expect(await page.locator(".workspace").evaluate((workspace) => workspace.scrollWidth - workspace.clientWidth)).toBeLessThanOrEqual(1);
+    const nav = page.getByRole("button", { name: "打开主导航" });
+    await expect(nav).toBeVisible();
+    await nav.click();
+    await expect(nav).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(nav).toBeFocused();
+  });
+
+  for (const { width, theme, fontScale } of [
+    { width: 1440, theme: "light", fontScale: "normal" },
+    { width: 390, theme: "dark", fontScale: "extraLarge" },
+  ]) {
+    test(`发现与阅读指南布局 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 860 });
+      await installTauriMock(page);
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, fontScale });
+      await page.goto("/");
+      await openPrimaryNav(page, "发现");
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["发现"]);
+      await expect(page.getByRole("textbox", { name: "搜索书名、作者或主题" })).toBeInViewport({ ratio: 1 });
+      await expectNoHorizontalOverflow(page);
+      await page.screenshot({ path: testInfo.outputPath(`discovery-${width}-${theme}.png`), animations: "disabled" });
+
+      await openReadingReviewSubNav(page, "阅读指南");
+      await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["阅读指南"]);
+      await expect(page.getByRole("group", { name: "按成果类型筛选" })).toBeVisible();
+      await expect(page.locator(".ai-asset-card").first()).toBeInViewport();
+      await expectNoHorizontalOverflow(page);
+      await page.screenshot({ path: testInfo.outputPath(`reading-guide-${width}-${theme}.png`), animations: "disabled" });
+    });
+  }
 
   test("触屏短视口下发现页搜索控件保持可触达", async ({ browser }) => {
     const context = await browser.newContext({
@@ -4124,7 +5189,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     }
   });
 
-  test("触屏短视口下选书决策输入弹窗保持可滚动可操作", async ({ browser }) => {
+  test("触屏短视口下选书决策输入弹窗保持可滚动可操作", async ({ browser }, testInfo) => {
     const context = await browser.newContext({
       baseURL: E2E_ORIGIN,
       viewport: { width: 390, height: 360 },
@@ -4147,20 +5212,59 @@ test.describe("个人阅读管理应用 smoke", () => {
       expectMobileBlockingDialogLayout(stepOneLayout);
       expect(stepOneLayout.undersizedTargets).toEqual([]);
 
-      await dialog.getByRole("button", { name: "下一步" }).click();
+      const next = dialog.getByRole("button", { name: "下一步" });
+      await next.click();
       await expect(dialog).toContainText("步骤 2 / 3");
       const stepTwoLayout = await readMobileBlockingDialogLayout(mobilePage, ".book-decision-input-dialog");
       expectMobileBlockingDialogLayout(stepTwoLayout);
       expect(stepTwoLayout.undersizedTargets).toEqual([]);
 
-      await dialog.getByRole("button", { name: "下一步" }).click();
+      const candidates = dialog.getByRole("region", { name: "候选书选择" });
+      const candidate = candidates.getByRole("checkbox", { name: "月亮与六便士", exact: true });
+      const requiredStatus = dialog.getByRole("status");
+      const requiredMessage = "请至少选择 1 本候选书，再继续。";
+      await expect(candidates).toContainText("已选 0 / 8");
+      await expect(next).toBeDisabled();
+      await expect(next).toHaveAccessibleDescription(requiredMessage);
+      await expect(next).toBeInViewport({ ratio: 1 });
+      await expect(requiredStatus).toHaveText(requiredMessage);
+      await expect(requiredStatus).toBeInViewport({ ratio: 1 });
+      await mobilePage.screenshot({ path: testInfo.outputPath("book-decision-empty-390x360.png"), animations: "disabled" });
+
+      await candidate.check();
+      await expect(candidate).toBeChecked();
+      await expect(requiredStatus).toBeEmpty();
+      await expect(next).toBeEnabled();
+      await next.click();
       await expect(dialog).toContainText("步骤 3 / 3");
       const stepThreeLayout = await readMobileBlockingDialogLayout(mobilePage, ".book-decision-input-dialog");
       expectMobileBlockingDialogLayout(stepThreeLayout);
       expect(stepThreeLayout.undersizedTargets).toEqual([]);
 
-      await dialog.getByLabel("近期阅读时间范围").selectOption("60");
+      const recentFactor = dialog.getByRole("checkbox", { name: "近期阅读上下文" });
+      const recentRange = dialog.getByRole("combobox", { name: "近期阅读时间范围" });
+      const generate = dialog.getByRole("button", { name: "生成决策", exact: true });
+      await expect(recentRange).toBeDisabled();
+      await recentFactor.check();
+      await expect(recentFactor).toBeChecked();
+      await expect(recentRange).toBeEnabled();
+      await recentRange.evaluate((element) => element.scrollIntoView({ block: "center" }));
+      await expect(recentRange).toBeInViewport({ ratio: 1 });
+      await expect(generate).toBeInViewport({ ratio: 1 });
+      await recentRange.selectOption("60");
       await expect(dialog).toContainText("近 60 天有 16 本阅读记录");
+
+      await recentFactor.uncheck();
+      await expect(recentRange).toBeDisabled();
+      await expect(recentRange).toHaveValue("60");
+      await recentFactor.check();
+      await dialog.getByRole("button", { name: "上一步" }).click();
+      await expect(candidate).toBeChecked();
+      await next.click();
+      await expect(recentFactor).toBeChecked();
+      await expect(recentRange).toBeEnabled();
+      await expect(recentRange).toHaveValue("60");
+      await expect(generate).toBeEnabled();
     } finally {
       await context.close();
     }
@@ -4384,7 +5488,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     }
   });
 
-  test("触屏短视口下书籍复盘导出弹窗保持可操作", async ({ browser }) => {
+  test("触屏短视口下书籍复盘导出弹窗保持可操作", async ({ browser }, testInfo) => {
     const context = await browser.newContext({
       baseURL: E2E_ORIGIN,
       viewport: { width: 390, height: 360 },
@@ -4404,6 +5508,16 @@ test.describe("个人阅读管理应用 smoke", () => {
 
       const dialog = mobilePage.getByRole("dialog", { name: "导出书籍复盘" });
       await expect(dialog).toBeVisible();
+      const steps = dialog.getByRole("list", { name: "导出步骤" });
+      const currentStep = steps.locator('[aria-current="step"]');
+      const selectHeading = dialog.getByRole("heading", { name: "批量导出书籍复盘", exact: true });
+      await expect(steps).toBeInViewport({ ratio: 1 });
+      await expect(currentStep).toHaveText(/选择复盘/);
+      await expect(selectHeading).toBeFocused();
+      await mobilePage.keyboard.press("Shift+Tab");
+      await expect(dialog.getByRole("button", { name: "取消", exact: true })).toBeFocused();
+      await mobilePage.keyboard.press("Tab");
+      await expect(selectHeading).toBeFocused();
       await expect(dialog.getByLabel("可导出的书籍复盘").locator("label")).toHaveCount(18);
 
       const selectLayout = await readMobileFormOverlayDialogLayout(mobilePage, {
@@ -4417,6 +5531,8 @@ test.describe("个人阅读管理应用 smoke", () => {
       await dialog.getByRole("button", { name: "选择当前筛选" }).click();
       await expect(dialog).toContainText("已选 18 本");
       await dialog.getByRole("button", { name: "下一步" }).click();
+      await expect(currentStep).toHaveText(/目标与内容/);
+      await expect(dialog.getByRole("heading", { name: "目标与内容", exact: true })).toBeFocused();
       const settingsLayout = await readMobileFormOverlayDialogLayout(mobilePage, {
         actionsSelector: ".bulk-export-actions",
         backdropSelector: ".book-review-export-backdrop",
@@ -4450,6 +5566,10 @@ test.describe("个人阅读管理应用 smoke", () => {
       expect(runningLayout.scrollWidth).toBeLessThanOrEqual(runningLayout.clientWidth + 1);
       await expectNoHorizontalOverflow(mobilePage);
       await expect(dialog.getByLabel("书籍复盘导出结果")).toContainText("全部导出成功");
+      await expect(currentStep).toHaveText(/导出结果/);
+      await expect(dialog.getByRole("heading", { name: "导出结果", exact: true })).toBeFocused();
+      await expect(dialog.getByRole("button", { name: "完成", exact: true })).toBeInViewport({ ratio: 1 });
+      await mobilePage.screenshot({ path: testInfo.outputPath("book-review-export-result-390x360.png"), animations: "disabled" });
     } finally {
       await context.close();
     }
@@ -4549,15 +5669,15 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expectNoHorizontalOverflow(page);
 
     await bottomNav.getByRole("button", { name: "书架" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("书架");
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
     await expect(bottomNav.getByRole("button", { name: "书架" })).toHaveAttribute("aria-current", "page");
 
     await bottomNav.getByRole("button", { name: "笔记" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("笔记");
+    await expect(page.getByRole("heading", { name: "笔记中心", level: 2, exact: true })).toBeVisible();
     await expect(bottomNav.getByRole("button", { name: "笔记" })).toHaveAttribute("aria-current", "page");
 
     await bottomNav.getByRole("button", { name: "复盘" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("书籍复盘");
+    await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["书籍复盘"]);
     await expect(bottomNav.getByRole("button", { name: "复盘" })).toHaveAttribute("aria-current", "page");
 
     await bottomNav.getByRole("button", { name: "我的" }).click();
@@ -4570,7 +5690,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(bottomNav.getByRole("button", { name: "我的" })).toHaveAttribute("aria-current", "page");
 
     await page.getByRole("button", { name: /统计 阅读时间和偏好/ }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("统计");
+    await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["阅读统计"]);
     await expect(bottomNav.getByRole("button", { name: "我的" })).toHaveAttribute("aria-current", "page");
 
     await bottomNav.getByRole("button", { name: "我的" }).click();
@@ -4644,23 +5764,25 @@ test.describe("个人阅读管理应用 smoke", () => {
     };
 
     const dashboardTargets = await readVisibleTouchTargets(page, [
-      ".dashboard-status-strip .text-button",
-      ".dashboard-status-strip .secondary-action",
-      ".today-action-card"
+      ".dashboard-summary .text-button",
+      ".dashboard-summary .sync-button",
+      ".dashboard-quick-actions button",
+      ".daily-workbench-primary",
+      ".daily-workbench-secondary-item"
     ]);
     expectTargetsClear(dashboardTargets);
 
     await scrollWorkspaceToBottom();
     const dashboardBottomTargets = await readVisibleTouchTargets(page, [
-      ".dashboard-status-strip .text-button",
-      ".dashboard-status-strip .secondary-action",
+      ".dashboard-summary .text-button",
+      ".dashboard-summary .sync-button",
       ".text-button",
       ".secondary-action"
     ]);
     expectTargetsClear(dashboardBottomTargets);
 
     await bottomNav.getByRole("button", { name: "书架" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("书架");
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
     const shelfTargets = await readVisibleTouchTargets(page, [
       ".bookshelf-toolbar .sync-button",
       ".bookshelf-filter-tabs button",
@@ -4677,7 +5799,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     expectTargetsClear(shelfBottomTargets);
 
     await bottomNav.getByRole("button", { name: "笔记" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("笔记");
+    await expect(page.getByRole("heading", { name: "笔记中心", level: 2, exact: true })).toBeVisible();
     const notesTargets = await readVisibleTouchTargets(page, [
       ".notes-hero-actions .sync-button",
       ".note-list-toolbar-actions .sync-button",
@@ -4694,11 +5816,11 @@ test.describe("个人阅读管理应用 smoke", () => {
     expectTargetsClear(notesBottomTargets);
 
     await bottomNav.getByRole("button", { name: "复盘" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("书籍复盘");
+    await expect(page.getByRole("main").getByRole("heading", { level: 2 })).toHaveText(["书籍复盘"]);
     const reviewTargets = await readVisibleTouchTargets(page, [
-      ".reading-hub-books-toolbar .search-field",
-      ".reading-hub-books-toolbar .text-button",
-      ".reading-hub-books-toolbar .secondary-action",
+      ".book-review-search .search-field",
+      ".book-review-search .text-button",
+      ".book-review-page-header > button",
       ".reading-workflow-template-card"
     ]);
     expectTargetsClear(reviewTargets);
@@ -4787,6 +5909,210 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.getByRole("heading", { name: "高级维护" })).toBeVisible();
   });
 
+  for (const { width, theme, fontScale } of [
+    { width: 1440, theme: "light", fontScale: "normal" },
+    { width: 1024, theme: "dark", fontScale: "extraLarge" },
+    { width: 390, theme: "light", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", fontScale: "extraLarge" }
+  ]) {
+    test(`P1 微信书架样板 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: 900 });
+      await installTauriMock(page);
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, fontScale });
+      await page.goto("/");
+      if (width === 390) {
+        await page.getByRole("navigation", { name: "移动端主导航" }).getByRole("button", { name: "书架" }).click();
+      } else {
+        await openShelfSubNav(page, "微信书架");
+      }
+
+      const shelf = page.getByRole("region", { name: "书架", exact: true });
+      const mainTitles = page.getByRole("main").getByRole("heading", { level: 2 });
+      await expect(mainTitles).toHaveText(["微信书架"]);
+      await expect(shelf.locator(".browse-page-header").getByRole("button", { name: "同步书架" })).toBeEnabled();
+      const results = shelf.getByLabel("书架条目列表");
+      const filters = shelf.getByLabel("书架筛选");
+      const search = shelf.getByRole("textbox", { name: "按书名、作者或分类筛选书架" });
+      const grid = shelf.getByRole("button", { name: "网格", exact: true });
+      const list = shelf.getByRole("button", { name: "列表", exact: true });
+      const firstBook = results.getByRole("button", { name: /深度工作/ });
+      const capture = async (view: string) => {
+        const path = testInfo.outputPath(`bookshelf-${width}-${theme}-${view}.png`);
+        await page.screenshot({ path, animations: "disabled" });
+        await testInfo.attach(view, { path, contentType: "image/png" });
+      };
+      const columnCount = () => results.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(/\s+/).length);
+
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      await expect(grid).toHaveAttribute("aria-pressed", "true");
+      await expect(firstBook).toContainText("电子书 · 置顶");
+      await expect(firstBook).toBeInViewport({ ratio: 0.5 });
+      expect(await columnCount()).toBe(width === 390 ? 1 : width === 1024 ? 2 : 4);
+      expect((await search.boundingBox())!.y).toBeLessThan((await filters.boundingBox())!.y);
+      expect((await results.boundingBox())!.y).toBeLessThan((await shelf.getByLabel("书架统计").boundingBox())!.y);
+      for (const [label, target] of [
+        ["搜索输入区", shelf.locator(".bookshelf-search-row .search-field")],
+        ["网格", grid],
+        ["列表", list],
+        ["同步书架", shelf.getByRole("button", { name: "同步书架" })]
+      ] as const) {
+        expect((await target.boundingBox())!.height, label).toBeGreaterThanOrEqual(44);
+      }
+      await expectNoHorizontalOverflow(page);
+      await capture("grid");
+
+      await list.press("Enter");
+      await expect(list).toBeFocused();
+      await expect(list).toHaveAttribute("aria-pressed", "true");
+      await expect(results).toHaveAttribute("data-view", "list");
+      expect(await columnCount()).toBe(1);
+      await expect(results.getByRole("article")).toHaveCount(18);
+      await expectNoHorizontalOverflow(page);
+      await capture("list");
+
+      await filters.getByRole("tab", { name: "有声书" }).click();
+      await search.fill("音频节目");
+      await expect(results.getByRole("article")).toHaveCount(1);
+      await expect(results).toContainText("中国通史");
+      await grid.click();
+      await expect(search).toHaveValue("音频节目");
+      await expect(filters.getByRole("tab", { name: "有声书" })).toHaveAttribute("aria-selected", "true");
+      await expect(results.getByRole("article")).toHaveCount(1);
+      await search.press("Enter");
+      const menu = results.getByRole("button", { name: "中国通史 更多操作" });
+      await expect(menu).toBeFocused();
+      await menu.press("Enter");
+      const copy = results.getByRole("menuitem", { name: "复制标题" });
+      await expect(copy).toBeVisible();
+      await copy.press("Escape");
+      await expect(menu).toBeFocused();
+      await expect(copy).toHaveCount(0);
+
+      await search.fill("no-matching-title");
+      await expect(shelf.getByLabel("筛选无结果")).toBeVisible();
+      await shelf.getByRole("button", { name: "清空搜索" }).click();
+      await expect(search).toBeFocused();
+      await expect(search).toHaveValue("");
+      await expect(results.getByRole("article")).toHaveCount(1);
+      await expectNoHorizontalOverflow(page);
+    });
+  }
+
+  test("P2 微信书架宽屏分栏支持键盘、完整详情返回及筛选", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await installTauriMock(page);
+    await page.goto("/");
+    await openShelfSubNav(page, "微信书架");
+    const shelf = page.getByRole("region", { name: "书架", exact: true });
+    const search = shelf.getByRole("textbox", { name: "按书名、作者或分类筛选书架" });
+    const book = shelf.getByRole("button", { name: /深度工作/ });
+    const preview = shelf.getByRole("complementary", { name: "书籍预览" });
+    const initialDetailCalls = await getInvokeCount(page, "get_book_detail");
+
+    await book.press("Enter");
+    await expect(preview).toBeFocused();
+    await expect(book).toHaveAttribute("aria-expanded", "true");
+    await expect(preview.getByRole("heading", { name: "深度工作", exact: true })).toBeVisible();
+    expect(await getInvokeCount(page, "get_book_detail")).toBe(initialDetailCalls);
+    const results = await shelf.getByLabel("书架条目列表").boundingBox();
+    const panel = await preview.boundingBox();
+    expect(panel!.x).toBeGreaterThanOrEqual(results!.x + results!.width + 12);
+    await expectNoHorizontalOverflow(page);
+    await page.screenshot({ path: testInfo.outputPath("bookshelf-split-1440.png"), animations: "disabled" });
+
+    await page.keyboard.press("Tab");
+    await expect(preview.getByRole("button", { name: "关闭书籍预览" })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(preview).toHaveCount(0);
+    await expect(book).toBeFocused();
+
+    await search.fill("深度工作");
+    await shelf.getByRole("button", { name: "列表", exact: true }).click();
+    await book.click();
+    await preview.getByRole("button", { name: "在微信读书打开" }).click();
+    await expect(preview.getByRole("status")).toHaveText("E2E 环境不会打开桌面客户端。");
+    expect(await getLastInvokeArgs(page, "open_book_in_weread")).toMatchObject({ bookId: "book-deep-work" });
+    await preview.getByRole("button", { name: "查看完整详情" }).click();
+    const back = page.getByRole("button", { name: "返回书架", exact: true });
+    await expect(back).toBeVisible();
+    await expect(shelf).not.toBeVisible();
+    await expect.poll(() => getLastInvokeArgs(page, "get_book_detail")).toMatchObject({ bookId: "book-deep-work" });
+    await back.click();
+    await expect(search).toHaveValue("深度工作");
+    await expect(shelf.getByLabel("书架条目列表")).toHaveAttribute("data-view", "list");
+    await expect(book).toBeFocused();
+    await expect(preview).toBeVisible();
+
+    await search.fill("no-matching-title");
+    await expect(preview).toHaveCount(0);
+    await expect(search).toBeFocused();
+    await search.clear();
+    await expect(book).toHaveAttribute("aria-expanded", "false");
+  });
+
+  test("P2 微信书架跨分栏断点不跳页，窄窗沿用详情", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1220, height: 570 });
+    await installTauriMock(page);
+    await page.addInitScript(() => {
+      localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify({ themeMode: "dark", fontScale: "extraLarge" }));
+    });
+    await page.goto("/");
+    await openShelfSubNav(page, "微信书架");
+    const shelf = page.getByRole("region", { name: "书架", exact: true });
+    const book = shelf.getByRole("button", { name: /深度工作/ });
+    const preview = shelf.getByRole("complementary", { name: "书籍预览" });
+    const search = shelf.getByRole("textbox", { name: "按书名、作者或分类筛选书架" });
+    await search.fill("深度工作");
+    await book.click();
+    await expect(preview).toBeFocused();
+    await expectNoHorizontalOverflow(page);
+    await expect(preview.getByRole("button", { name: "查看完整详情" })).toBeInViewport();
+    const [panel, launcher] = await Promise.all([
+      preview.boundingBox(),
+      page.locator(".reading-assistant-launcher").boundingBox()
+    ]);
+    expect(panel!.x + panel!.width).toBeLessThanOrEqual(launcher!.x - 4);
+    await preview.getByRole("button", { name: "在微信读书打开" }).click({ trial: true });
+    await page.screenshot({ path: testInfo.outputPath("bookshelf-split-1220-dark.png"), animations: "disabled" });
+    await page.setViewportSize({ width: 1219, height: 570 });
+    await expect(preview).toHaveCount(0);
+    await expect(book).toBeFocused();
+    await expect(book).not.toHaveAttribute("aria-expanded", /./);
+    await book.press("Enter");
+    await page.getByRole("button", { name: "返回书架", exact: true }).click();
+    await expect(search).toHaveValue("深度工作");
+    await expect(book).toBeFocused();
+    await page.setViewportSize({ width: 1220, height: 570 });
+    await expect(book).toHaveAttribute("aria-expanded", "false");
+    await expect(preview).toHaveCount(0);
+    await expectNoHorizontalOverflow(page);
+  });
+
+  test("P1 微信书架同步失败保留缓存和当前筛选", async ({ page }) => {
+    await installTauriMock(page, { failShelfSyncOnce: true });
+    await page.goto("/");
+    await openShelfSubNav(page, "微信书架");
+    const shelf = page.getByRole("region", { name: "书架", exact: true });
+    const results = shelf.getByLabel("书架条目列表");
+    const search = shelf.getByRole("textbox");
+    await shelf.getByRole("button", { name: "列表", exact: true }).click();
+    await search.fill("深度工作");
+    await expect(results.getByRole("article")).toHaveCount(1);
+    const sync = shelf.getByRole("button", { name: "同步书架" });
+    await sync.click();
+    await expect(shelf.getByText("书架首次同步失败，请重试。")).toBeVisible();
+    await expect(results.getByRole("button", { name: /深度工作/ })).toBeVisible();
+    await sync.click();
+    await expect(shelf.getByText("书架首次同步失败，请重试。")).toHaveCount(0);
+    await expect(sync).toBeEnabled();
+    await expect(search).toHaveValue("深度工作");
+    await expect(results).toHaveAttribute("data-view", "list");
+    await expect(results.getByRole("article")).toHaveCount(1);
+    expect(await getInvokeCount(page, "sync_shelf")).toBe(2);
+  });
+
   test("窄屏书架优先呈现搜索并收敛筛选密度", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await installTauriMock(page);
@@ -4794,8 +6120,7 @@ test.describe("个人阅读管理应用 smoke", () => {
 
     const bottomNav = page.getByRole("navigation", { name: "移动端主导航" });
     await bottomNav.getByRole("button", { name: "书架" }).click();
-    await expect(page.locator(".topbar h2")).toHaveText("书架");
-    await expect(page.getByRole("heading", { name: "我的微信读书书架" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "微信书架", level: 2, exact: true })).toBeVisible();
     await expectNoHorizontalOverflow(page);
 
     const mobileShelfLayout = await page.evaluate(() => {
@@ -4857,6 +6182,146 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.getByPlaceholder("按书名、作者或分类筛选书架").fill("深度");
     await expect(page.getByLabel("书架条目列表")).toContainText("深度工作");
     await expectNoHorizontalOverflow(page);
+  });
+
+  for (const { width, theme, fontScale } of [
+    { width: 1440, theme: "light", fontScale: "normal" },
+    { width: 1024, theme: "dark", fontScale: "extraLarge" },
+    { width: 390, theme: "light", fontScale: "extraLarge" },
+    { width: 390, theme: "dark", fontScale: "extraLarge" },
+  ]) {
+    test(`P1 设置页样板 ${width}px ${theme}`, async ({ page }, testInfo) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
+      await installTauriMock(page, { hasCredential: true, hasAiCredential: true });
+      await page.addInitScript((preferences) => {
+        localStorage.setItem("wxreadmaster.userPreferences.v1", JSON.stringify(preferences));
+      }, { themeMode: theme, fontScale });
+      await page.goto("/");
+      await openPrimaryNav(page, "设置");
+
+      const dialog = page.getByRole("dialog", { name: "设置" });
+      const content = dialog.locator(".settings-modal-content");
+      const heading = dialog.getByRole("heading", { level: 2 });
+      const refresh = dialog.getByRole("button", { name: "刷新状态" });
+      const scrollTop = () => content.evaluate((element) => element.scrollTop);
+      await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", theme);
+      await expect(heading).toHaveText("账户与同步");
+      await expect(refresh).toBeEnabled();
+      const credential = dialog.getByRole("region", { name: "凭据", exact: true });
+      await expect(credential).toBeInViewport();
+      const credentialColors = await credential.evaluate((card) => ({
+        link: getComputedStyle(card.querySelector(".credential-help-link")!).color,
+        background: getComputedStyle(card.closest(".settings-section")!).backgroundColor,
+      }));
+      expect(contrastRatio(parseCssColor(credentialColors.link), parseCssColor(credentialColors.background))).toBeGreaterThanOrEqual(4.5);
+      await dialog.screenshot({ path: testInfo.outputPath(`account-${width}-${theme}.png`), animations: "disabled" });
+
+      await openSettingsCategory(page, "AI 设置");
+      await expect(heading).toHaveText("AI 设置");
+      await expect(dialog.getByLabel("设置分类").getByRole("button", { name: /^AI 设置/ })).toHaveAttribute("aria-current", "page");
+      const layout = await dialog.evaluate((modal) => {
+        const rect = (selector: string) => modal.querySelector(selector)!.getBoundingClientRect();
+        const title = rect(".settings-hero h2");
+        const refresh = rect(".settings-refresh-button");
+        const close = rect(".settings-modal-close");
+        const pane = rect(".settings-modal-content");
+        const card = rect(".settings-main .settings-card");
+        const nav = modal.querySelector(".settings-modal-nav nav")!;
+        const content = modal.querySelector(".settings-modal-content")!;
+        return {
+          titleAboveRefreshBottom: title.top < refresh.bottom && title.bottom > refresh.top,
+          refreshWidth: refresh.width,
+          refreshHeight: refresh.height,
+          closeWidth: close.width,
+          closeHeight: close.height,
+          closeOverlapsRefresh: close.left < refresh.right && close.right > refresh.left && close.top < refresh.bottom && close.bottom > refresh.top,
+          formStart: card.top - pane.top,
+          navCanScrollHorizontally: nav.scrollWidth > nav.clientWidth,
+          contentOverflowsHorizontally: content.scrollWidth > content.clientWidth + 1,
+        };
+      });
+      expect(layout.titleAboveRefreshBottom).toBe(true);
+      expect(layout.refreshWidth).toBeGreaterThanOrEqual(44);
+      expect(layout.refreshHeight).toBeGreaterThanOrEqual(44);
+      expect(layout.closeWidth).toBeGreaterThanOrEqual(44);
+      expect(layout.closeHeight).toBeGreaterThanOrEqual(44);
+      expect(layout.closeOverlapsRefresh).toBe(false);
+      expect(layout.formStart).toBeLessThanOrEqual(width === 390 ? 145 : 125);
+      expect(layout.navCanScrollHorizontally).toBe(width === 390);
+      expect(layout.contentOverflowsHorizontally).toBe(false);
+      await expectNoHorizontalOverflow(page);
+      await dialog.screenshot({ path: testInfo.outputPath(`ai-${width}-${theme}.png`), animations: "disabled" });
+
+      const model = dialog.locator('input[value="gpt-4o-mini"]');
+      await model.fill("gpt-4.1-mini");
+      await content.evaluate((element) => { element.scrollTop = 360; });
+      await expect.poll(scrollTop).toBeGreaterThan(0);
+      await openSettingsCategory(page, "导出设置");
+      await expect(heading).toHaveText("导出设置");
+      await expect.poll(scrollTop).toBe(0);
+      await openSettingsCategory(page, "AI 设置");
+      await expect(heading).toHaveText("AI 设置");
+      await expect.poll(scrollTop).toBe(0);
+      await expect(dialog.locator('input[value="gpt-4.1-mini"]')).toHaveCount(1);
+
+      const refreshCount = await getInvokeCount(page, "get_settings_state");
+      await refresh.click();
+      await expect.poll(() => getInvokeCount(page, "get_settings_state")).toBe(refreshCount + 1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toHaveCount(0);
+    });
+  }
+
+  test("设置刷新等待期间可切换、关闭并重新打开，且不重复读取", async ({ page }) => {
+    await installTauriMock(page, { hasCredential: true, hasAiCredential: true });
+    await page.goto("/");
+
+    const heldCommand = "get_notion_standard_database_provisioning";
+    const release = await holdSettingsRead(page, heldCommand);
+
+    await openPrimaryNav(page, "设置");
+    const dialog = page.getByRole("dialog", { name: "设置" });
+    const refresh = dialog.getByRole("button", { name: "刷新状态" });
+    await expect.poll(() => getInvokeCount(page, heldCommand)).toBe(1);
+    await expect(refresh).toBeDisabled();
+    await openSettingsCategory(page, "AI 设置");
+    await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("AI 设置");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    await openPrimaryNav(page, "设置");
+    await expect(refresh).toBeDisabled();
+    await openSettingsCategory(page, "导出设置");
+    await expect(dialog.getByRole("heading", { level: 2 })).toHaveText("导出设置");
+    expect(await getInvokeCount(page, heldCommand)).toBe(1);
+
+    await release();
+    await expect(refresh).toBeEnabled();
+    await refresh.click();
+    await expect.poll(() => getInvokeCount(page, heldCommand)).toBe(2);
+    await expect(refresh).toBeEnabled();
+  });
+
+  test("设置刷新等待期间保存凭据，结束后补读一次", async ({ page }) => {
+    await installTauriMock(page, { hasCredential: true });
+    await page.goto("/");
+    const heldCommand = "get_notion_standard_database_provisioning";
+    const release = await holdSettingsRead(page, heldCommand);
+    await openPrimaryNav(page, "设置");
+    const dialog = page.getByRole("dialog", { name: "设置" });
+    const refresh = dialog.getByRole("button", { name: "刷新状态" });
+    await expect.poll(() => getInvokeCount(page, heldCommand)).toBe(1);
+    await expect(refresh).toBeDisabled();
+
+    const key = dialog.getByPlaceholder("粘贴 wrk-...，保存后不会再显示");
+    await key.fill("sk-e2e-refresh-test");
+    await dialog.getByRole("button", { name: "保存 API Key", exact: true }).click();
+    await expect(key).toHaveValue("");
+    expect(await getInvokeCount(page, heldCommand)).toBe(1);
+
+    await release();
+    await expect.poll(() => getInvokeCount(page, heldCommand)).toBe(2);
+    await expect(refresh).toBeEnabled();
   });
 
   test("设置弹窗在桌面视窗内保持相对安全边距", async ({ page }) => {
@@ -4944,10 +6409,9 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.locator(".app-frame")).toHaveAttribute("data-theme", "system");
     await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", "dark");
     await expectDarkModeSurfaceContrast(page, [
-      { label: "跟随系统深色总览指标卡片", locator: page.locator(".metric-card").first() },
+      { label: "跟随系统深色总览状态摘要", locator: page.locator(".dashboard-summary") },
       { label: "跟随系统深色今日工作台面板", locator: page.locator(".daily-workbench-panel") },
-      { label: "跟随系统深色今日卡片", locator: page.locator(".daily-reading-card") },
-      { label: "跟随系统深色今日动作面板", locator: page.locator(".today-actions-panel") },
+      { label: "跟随系统深色最近阅读面板", locator: page.locator(".weread-overview-card") },
       { label: "跟随系统深色阅读队列面板", locator: page.locator(".dashboard-queue-panel") },
       { label: "跟随系统深色隐私提示", locator: page.locator(".privacy-note") }
     ]);
@@ -4981,10 +6445,9 @@ test.describe("个人阅读管理应用 smoke", () => {
 
     await openPrimaryNav(page, "总览");
     await expectDarkModeSurfaceContrast(page, [
-      { label: "总览指标卡片", locator: page.locator(".metric-card").first() },
+      { label: "总览状态摘要", locator: page.locator(".dashboard-summary") },
       { label: "今日工作台面板", locator: page.locator(".daily-workbench-panel") },
-      { label: "今日卡片", locator: page.locator(".daily-reading-card") },
-      { label: "今日动作面板", locator: page.locator(".today-actions-panel") },
+      { label: "最近阅读面板", locator: page.locator(".weread-overview-card") },
       { label: "阅读队列面板", locator: page.locator(".dashboard-queue-panel") }
     ]);
 
@@ -5006,8 +6469,8 @@ test.describe("个人阅读管理应用 smoke", () => {
 
     await openPrimaryNav(page, "统计");
     await expectDarkModeSurfaceContrast(page, [
-      { label: "统计头图", locator: page.locator(".stats-hero") },
-      { label: "统计时间锚点", locator: page.getByLabel("统计时间锚点") }
+      { label: "统计周期工具栏", locator: page.locator(".stats-period-toolbar") },
+      { label: "统计指标", locator: page.getByLabel("统计摘要").locator(".stats-tile").first() }
     ]);
     await expectDarkModeControlContrast(page, [
       { label: "统计周期激活项", locator: page.locator(".period-tabs button.is-active").first() },
@@ -5037,7 +6500,8 @@ test.describe("个人阅读管理应用 smoke", () => {
     await expect(page.locator(".app-frame")).toHaveAttribute("data-effective-theme", "dark");
     await expect(page.locator(".app-frame")).toHaveAttribute("data-font-scale", "large");
     await expect(page.locator(".app-frame")).toHaveAttribute("data-density", "compact");
-    await expect(page.getByRole("heading", { name: "年度阅读报告" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "阅读统计", level: 2 })).toBeVisible();
+    await expect(page.getByLabel("统计时间锚点").getByRole("heading")).toHaveText(/\d{4} 年$/);
     await expect(page.getByRole("tab", { name: /年度/ })).toHaveAttribute("aria-selected", "true");
 
     await openPrimaryNav(page, "设置");
@@ -5081,7 +6545,7 @@ test.describe("个人阅读管理应用 smoke", () => {
 
     await page.getByRole("button", { name: "返回笔记中心" }).click();
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /深度工作/ }).click();
+    await openBookDetailFromShelf(page, /深度工作/);
     await page.getByLabel("本书管理").getByRole("button", { name: /本书阅读指南/ }).click();
     await expectDarkModeSurfaceContrast(page, [
       { label: "AI 阅读指南头图", locator: page.locator(".reading-route-hero") },
@@ -5091,7 +6555,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await openPrimaryNav(page, "书籍复盘");
     await expectDarkModeSurfaceContrast(page, [
       { label: "书籍复盘管理页容器", locator: page.locator(".reading-hub-books") },
-      { label: "书籍复盘管理工具栏", locator: page.locator(".reading-hub-books-toolbar") },
+      { label: "书籍复盘搜索框", locator: page.locator(".book-review-search .search-field") },
       { label: "书籍复盘已生成面板", locator: page.locator(".reading-hub-generated-panel") },
       { label: "书籍复盘已生成卡片", locator: page.locator(".reading-hub-book-card").first() },
       { label: "书籍复盘建议生成面板", locator: page.locator(".review-candidate-panel") },
@@ -5117,7 +6581,7 @@ test.describe("个人阅读管理应用 smoke", () => {
 
     await openReadingReviewSubNav(page, "阅读报告");
     await expectDarkModeSurfaceContrast(page, [
-      { label: "阅读报告封面", locator: page.locator(".review-cover-card") },
+      { label: "阅读报告周期工具条", locator: page.locator(".reading-review-page .stats-period-toolbar") },
       { label: "阅读报告数据依据", locator: page.locator(".ai-summary-source-card").first() }
     ]);
     await expectDarkModeControlContrast(page, [
@@ -5217,36 +6681,50 @@ test.describe("个人阅读管理应用 smoke", () => {
     await installTauriMock(page, { emptyData: true });
     await page.goto("/");
 
-    const todayActions = page.getByLabel("今日可做");
+    const todayActions = page.getByLabel("今日阅读工作台");
     await expect(todayActions).toContainText("同步书架缓存");
     await expect(todayActions).not.toContainText("准备同步笔记");
-    await expect(todayActions.locator(".today-action-card")).toHaveCount(1);
+    await expect(todayActions.locator(".daily-workbench-primary")).toHaveCount(1);
+    await expect(todayActions.locator(".daily-workbench-secondary-item")).toHaveCount(0);
+    await expect(page.getByLabel("今日卡片")).toHaveCount(0);
 
     await openShelfSubNav(page, "微信书架");
     await expect(page.getByLabel("书架为空").getByRole("button", { name: "同步书架" })).toBeVisible();
 
     await openPrimaryNav(page, "笔记");
     await expect(page.getByLabel("笔记为空").getByRole("button", { name: "同步笔记" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "笔记中心" }).getByRole("button", { name: "同步笔记", exact: true })).toHaveCount(1);
 
     await openPrimaryNav(page, "统计");
     await expect(page.getByLabel("统计为空").getByRole("button", { name: "同步统计" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "阅读统计" }).getByRole("button", { name: "同步统计", exact: true })).toHaveCount(1);
+    await expect(page.getByLabel("统计摘要")).toHaveCount(0);
 
     await openPrimaryNav(page, "书籍复盘");
     await expect(page.getByLabel("暂无书籍复盘").getByRole("button", { name: "去笔记中心" })).toBeVisible();
     await expect(page.getByLabel("建议生成复盘").getByRole("button", { name: "去同步笔记" })).toBeVisible();
 
     await openPrimaryNav(page, "阅读报告");
-    await expect(page.getByLabel("复盘统计为空").getByRole("button", { name: "同步统计" })).toBeVisible();
+    const report = page.getByRole("region", { name: "阅读报告", exact: true });
+    const syncStats = report.getByRole("button", { name: "同步统计", exact: true });
+    await expect(report.getByLabel("复盘统计为空").getByRole("button", { name: "同步统计" })).toBeVisible();
+    await expect(syncStats).toHaveCount(1);
+    await expect(report.locator(".review-data-context")).toHaveCount(0);
+    await expect(report.getByRole("button", { name: "生成复盘", exact: true })).toBeDisabled();
+    expect(await getInvokeCount(page, "summarize_reading_stats")).toBe(0);
 
     await openShelfSubNav(page, "候选书架");
     await expect(page.getByLabel("候选书架为空")).toContainText("还没有候选书");
     await expect(page.getByLabel("候选书架为空")).toContainText("选书决策需要先保存至少 1 本候选。");
     await expect(page.getByLabel("候选书架为空").getByRole("button", { name: "去发现页保存候选" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "候选书架", exact: true })
+      .getByRole("button", { name: "去发现页保存候选", exact: true })).toHaveCount(1);
     await expect(page.getByTestId("generate-book-decision")).toHaveCount(0);
 
     await openShelfSubNav(page, "微信书架");
     await page.getByLabel("书架为空").getByRole("button", { name: "同步书架" }).click();
     await page.getByRole("button", { name: /^深度工作/ }).click();
+    await page.getByRole("button", { name: "查看完整详情", exact: true }).click();
     await page.getByLabel("本书管理").getByRole("button", { name: /本书阅读指南/ }).click();
     await page.getByRole("button", { name: "调整输入范围" }).click();
     await expect(page.getByRole("dialog", { name: "调整阅读指南输入范围" }).getByRole("button", { name: "去发现页保存候选" })).toBeVisible();
@@ -5430,7 +6908,7 @@ test.describe("个人阅读管理应用 smoke", () => {
     await page.goto("/");
 
     await openShelfSubNav(page, "微信书架");
-    await page.getByLabel("书架条目").getByRole("button", { name: /三体/ }).click();
+    await openBookDetailFromShelf(page, /三体/);
 
     await expect(page.getByRole("heading", { name: "三体" })).toBeVisible();
     await expect(page.getByLabel("候选入口").getByRole("button", { name: /已读完/ })).toBeDisabled();
@@ -5712,7 +7190,7 @@ async function auditMainAppVisualPages(page: Page, suite: string): Promise<Visua
       label: "阅读报告",
       open: async (currentPage) => {
         await openPrimaryNav(currentPage, "阅读报告");
-        await expect(currentPage.locator(".review-cover-card")).toBeVisible();
+        await expect(currentPage.getByRole("heading", { name: "阅读报告", exact: true })).toBeVisible();
       }
     },
     {
@@ -5750,9 +7228,19 @@ async function auditMainAppVisualPages(page: Page, suite: string): Promise<Visua
   return results;
 }
 
+async function openBookDetailFromShelf(page: Page, title: RegExp) {
+  const card = page.getByLabel("书架条目", { exact: true }).getByRole("button", { name: title });
+  const usesPreview = (await card.getAttribute("aria-expanded")) !== null;
+  await card.click();
+  if (usesPreview) {
+    await page.getByRole("complementary", { name: "书籍预览" }).getByRole("button", { name: "查看完整详情" }).click();
+  }
+  await expect(page.getByRole("button", { name: "返回书架", exact: true })).toBeVisible();
+}
+
 async function openDeepWorkDetailForAudit(page: Page) {
   await openShelfSubNav(page, "微信书架");
-  await page.getByLabel("书架条目", { exact: true }).getByRole("button", { name: /深度工作/ }).click();
+  await openBookDetailFromShelf(page, /深度工作/);
   await expect(page.getByRole("heading", { name: "深度工作" })).toBeVisible();
 }
 
@@ -5797,6 +7285,7 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
       bookReviewExportDelayMs,
       bulkExportFailure,
       bulkExportCommandFailure,
+      failBulkExportPreflightOnce,
       emptyData,
       hasAiCredential,
       cachedBookDecision,
@@ -5809,10 +7298,14 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
       emptyReviewSignals,
       noRecentReadingEntries,
       failReadingStatsSync,
+      missingReadingReviewCache,
+      failShelfSyncOnce,
+      recentProgressPartialFailure,
       longStatsAction,
       manyReadingAssistantThreads,
       availableAppUpdate,
       bookNotesMode,
+      notebookLayoutFixture,
       publicReviewsMode,
       notionProvisioningMode,
       notionCoverBackfillMode,
@@ -5820,6 +7313,8 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
       t7SelectorStates,
       noteSynthesisMode,
       noteSynthesisPreviewFailure,
+      noteSyncCoverageMode,
+      noteSyncMode,
       embeddingIndexMode
     }) => {
       const nowSeconds = 1_725_955_200;
@@ -5866,6 +7361,69 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
         }
       };
       let embeddingIndexState = {};
+      let noteSyncPollCount = 0;
+      let noteSyncCancelRequested = false;
+      const buildNoteSyncJob = (status) => ({
+        id: "note-sync-e2e",
+        accountScope: "weread:e2e",
+        scope: "library",
+        reason: "readingAssistantNoteSearch",
+        status,
+        confirmedByUser: true,
+        willSearchAfterCompletion: true,
+        totalBooks: 2,
+        completedBooks: status === "completed" ? 2 : status === "cancelled" ? 1 : 0,
+        receivedNotes: status === "completed" ? 4 : status === "cancelled" ? 2 : 0,
+        committedNotes: status === "completed" ? 4 : status === "cancelled" ? 1 : 0,
+        failedBooks: 0,
+        coverageRevision: status === "completed" ? "notes-e2e-2" : undefined,
+        createdAt: "100",
+        updatedAt: String(100 + noteSyncPollCount),
+        finishedAt: status === "completed" || status === "cancelled" ? "120" : undefined
+      });
+      const buildNoteSyncBooks = (status) => [
+        {
+          bookId: "book-deep-work",
+          title: "深度工作",
+          status: status === "cancelled" ? "completed" : status === "completed" ? "completed" : "syncing",
+          pageIndex: status === "cancelled" ? 1 : status === "completed" ? 2 : 1,
+          receivedNotes: status === "cancelled" ? 2 : status === "completed" ? 2 : 1,
+          committedNotes: status === "cancelled" ? 1 : status === "completed" ? 2 : 0,
+          updatedAt: "110"
+        },
+        {
+          bookId: "book-clean-code",
+          title: "代码整洁之道",
+          status: status === "completed" ? "completed" : "queued",
+          pageIndex: status === "completed" ? 1 : 0,
+          receivedNotes: status === "completed" ? 2 : 0,
+          committedNotes: status === "completed" ? 2 : 0,
+          updatedAt: "110"
+        }
+      ];
+      const noteSyncCoverage = {
+        scope: "library",
+        knownBookCount: 8,
+        syncedBookCount: 6,
+        partialBookCount: 6,
+        localNoteCount: 1024,
+        retrievableNoteCount: 960,
+        sourceCoverage: "partial",
+        lastSuccessfulSyncAt: "2026-08-06T00:00:00.000Z",
+        coverageRevision: "cov-e2e-library",
+        remoteCompleteness: "unknown",
+        indexState: {
+          lexical: "ready",
+          embedding: "notConfigured",
+          embeddingFreshness: "unknown"
+        },
+        syncState: {
+          section: "notes",
+          status: "success",
+          lastSuccessAt: "2026-08-06T00:00:00.000Z",
+          lastAttemptAt: "2026-08-06T00:00:00.000Z"
+        }
+      };
       const createEmbeddingProfile = (status) => ({
         id: "embedding-profile-e2e",
         providerKind: "openai-compatible",
@@ -6430,6 +7988,19 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
         },
         syncState: syncStates[1]
       };
+      if (notebookLayoutFixture) {
+        const sample = fullNotebookOverview.books[0];
+        for (let index = 0; index < 8; index += 1) {
+          fullNotebookOverview.books.push({
+            ...sample,
+            bookId: `layout-book-${index}`,
+            title: `排版样书 ${index + 1}`,
+            sort: nowSeconds - 200 - index
+          });
+        }
+        fullNotebookOverview.summary.totalBookCount = fullNotebookOverview.books.length;
+        fullNotebookOverview.summary.totalNoteCount += 8 * sample.totalNoteCount;
+      }
       let notebookOverview = emptyData || emptyReviewSignals ? emptyNotebookOverview : fullNotebookOverview;
       const fullStats = {
         stats: {
@@ -7748,6 +9319,97 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
               return embeddingState;
             case "get_embedding_index_state":
               return embeddingIndexState;
+            case "get_note_sync_coverage":
+              if (noteSyncCoverageMode === "fail") {
+                throw new Error("覆盖摘要读取失败");
+              }
+              return {
+                ...noteSyncCoverage,
+                scope: args.scope === "book" ? `book:${args.bookId || "book-deep-work"}` : args.scope || "library"
+              };
+            case "start_note_sync":
+              noteSyncPollCount = 0;
+              noteSyncCancelRequested = false;
+              return {
+                created: true,
+                job: buildNoteSyncJob("queued")
+              };
+            case "get_note_sync_job": {
+              noteSyncPollCount += 1;
+              const status = noteSyncCancelRequested
+                ? noteSyncPollCount > 2 ? "cancelled" : "cancel_requested"
+                : noteSyncMode === "completed" && noteSyncPollCount > 1
+                  ? "completed"
+                  : "running";
+              return {
+                job: buildNoteSyncJob(status),
+                books: buildNoteSyncBooks(status)
+              };
+            }
+            case "cancel_note_sync":
+              noteSyncCancelRequested = true;
+              return {
+                accepted: true,
+                jobId: "note-sync-e2e",
+                status: "cancel_requested"
+              };
+            case "search_reading_assistant_notes": {
+              const request = args.request || {};
+              const afterSync = request.syncIntent === "syncBeforeSearch";
+              return {
+                scope: "library",
+                searchedBookCount: 2,
+                queryText: request.query || "专注",
+                mode: "lexical",
+                coverage: "exhaustiveMatch",
+                availableItemCount: afterSync ? 4 : 1,
+                matchedItemCount: afterSync ? 2 : 1,
+                matchedCountMeaning: "exactLexicalMatches",
+                includedItemCount: afterSync ? 2 : 1,
+                truncated: false,
+                hasMore: false,
+                noteTypes: ["highlight"],
+                syncCoverage: afterSync ? "complete" : "partial",
+                coverageRevision: afterSync ? "notes-e2e-2" : "cov-e2e-library",
+                searchCorpusRevision: afterSync ? "notes-e2e-2" : "corpus-e2e-1",
+                lastSyncAt: afterSync ? "2026-09-06T00:01:00.000Z" : "2026-09-05T00:01:00.000Z",
+                items: afterSync
+                  ? [
+                      {
+                        documentId: "note-synced-1",
+                        sourceId: "highlight-synced-1",
+                        bookId: "book-deep-work",
+                        bookTitle: "深度工作",
+                        noteType: "highlight",
+                        chapterTitle: "第一章",
+                        text: "同步后的笔记内容",
+                        createdAt: nowSeconds
+                      },
+                      {
+                        documentId: "note-synced-2",
+                        sourceId: "highlight-synced-2",
+                        bookId: "book-clean-code",
+                        bookTitle: "代码整洁之道",
+                        noteType: "highlight",
+                        chapterTitle: "第二章",
+                        text: "同步后的另一条笔记内容",
+                        createdAt: nowSeconds
+                      }
+                    ]
+                  : [
+                      {
+                        documentId: "note-local-1",
+                        sourceId: "highlight-local-1",
+                        bookId: "book-deep-work",
+                        bookTitle: "深度工作",
+                        noteType: "highlight",
+                        chapterTitle: "第一章",
+                        text: "本地已同步笔记内容",
+                        createdAt: nowSeconds - 100
+                      }
+                    ]
+              };
+            }
             case "start_embedding_index": {
               const profile = createEmbeddingProfile(embeddingIndexMode === "lifecycle" ? "ready" : "building");
               embeddingIndexState = profile.status === "ready"
@@ -7793,6 +9455,50 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
             case "ask_reading_assistant_stream": {
               const assistantRequest = args.request?.request || {};
               const assistantMessage = String(assistantRequest.message || "");
+              if (assistantMessage.includes("检索笔记同步")) {
+                return {
+                  threadId: assistantRequest.threadId || "assistant-thread-note-search-sync",
+                  userMessageId: "assistant-user-message-note-search-sync",
+                  messageId: "assistant-message-note-search-sync",
+                  answer: "先展示本地已同步笔记；确认后再同步可访问笔记并重搜。",
+                  suggestions: [],
+                  recommendedBooks: [],
+                  action: {
+                    type: "noteSearch",
+                    payload: {
+                      scope: "library",
+                      searchedBookCount: 2,
+                      queryText: "专注",
+                      mode: "lexical",
+                      coverage: "exhaustiveMatch",
+                      availableItemCount: 1,
+                      matchedItemCount: 1,
+                      matchedCountMeaning: "exactLexicalMatches",
+                      includedItemCount: 1,
+                      truncated: false,
+                      hasMore: false,
+                      noteTypes: ["highlight"],
+                      items: [
+                        {
+                          documentId: "note-local-1",
+                          sourceId: "highlight-local-1",
+                          bookId: "book-deep-work",
+                          bookTitle: "深度工作",
+                          noteType: "highlight",
+                          chapterTitle: "第一章",
+                          text: "本地已同步笔记内容",
+                          createdAt: nowSeconds - 100
+                        }
+                      ]
+                    }
+                  },
+                  usedContext: [],
+                  generatedAt: String(nowSeconds),
+                  promptVersion: "reading-assistant-chat-v1.3",
+                  providerModel: null,
+                  basisNotice: "基于本地笔记检索。"
+                };
+              }
               if (assistantMessage.includes("理财") && assistantMessage.includes("哪些")) {
                 return {
                   threadId: assistantRequest.threadId || "assistant-thread-category-books",
@@ -8254,7 +9960,7 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
               }
               return bookReviewSummaryList();
             case "list_ai_asset_summaries":
-              return aiAssetSummariesResponse();
+              return emptyData ? [] : aiAssetSummariesResponse();
             case "get_ai_asset_detail":
               return aiAssetDetailResponse(args.bookId);
             case "get_ai_asset_version_detail":
@@ -8263,6 +9969,9 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
               return aiAssetVersionHistoryResponse(args);
             case "summarize_reading_stats":
             case "get_latest_reading_stats_review":
+              if (cmd === "get_latest_reading_stats_review" && missingReadingReviewCache) {
+                return null;
+              }
               return {
                 mode: args.mode || "monthly",
                 baseTime: nowSeconds,
@@ -8496,9 +10205,15 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
             case "get_bookshelf":
               return hasCredential ? bookshelf : { ...bookshelf, snapshot: { entries: [], summary: bookshelf.snapshot.summary } };
             case "sync_shelf":
+              if (failShelfSyncOnce && window.__e2eInvokeCounts[cmd] === 1) {
+                throw { message: "书架首次同步失败，请重试。" };
+              }
               bookshelf = fullBookshelf;
               return hasCredential ? bookshelf : { ...bookshelf, snapshot: { entries: [], summary: bookshelf.snapshot.summary } };
             case "get_book_detail":
+              if (recentProgressPartialFailure && args.bookId === "book-three-body") {
+                throw { message: "三体进度暂时不可用。" };
+              }
               return bookDetail(args.bookId || "book-deep-work");
             case "get_public_reviews":
               if (publicReviewsMode === "pagination") {
@@ -8562,6 +10277,34 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
                   bookmarkCount: 0,
                   exportableCount: 0,
                   bookmarkContentNotice: "当前微信读书接口只提供书签数量，不提供书签内容。"
+                };
+              }
+              if (bookNotesMode === "manyChapters") {
+                const chapterGroups = Array.from({ length: 18 }, (_, index) => {
+                  const chapterUid = index + 1;
+                  const title = index === 0 ? "第一章 专注力" : index === 6
+                    ? "第七章 一段用来验证目录截断和正文自然换行的较长中文章节标题"
+                    : `章节 ${chapterUid} · 阅读记录`;
+                  return {
+                    chapterUid,
+                    title,
+                    highlights: [{
+                      bookmarkId: `h-${chapterUid}`, bookId: resolvedBookId, chapterUid,
+                      chapterTitle: title, markText: `摘录 ${chapterUid}：${highlightText}`,
+                      createTime: nowSeconds + chapterUid, range: "120-160"
+                    }],
+                    thoughts: index % 3 === 0 ? [{
+                      reviewId: `t-${chapterUid}`, bookId: resolvedBookId, chapterUid,
+                      chapterName: title, content: thoughtText, createTime: nowSeconds + chapterUid + 100
+                    }] : []
+                  };
+                });
+                const highlights = chapterGroups.flatMap((group) => group.highlights);
+                const thoughts = chapterGroups.flatMap((group) => group.thoughts);
+                return {
+                  bookId: resolvedBookId, book: resolvedBook, chapterGroups, highlights, thoughts,
+                  chapters: [], bookmarkCount: 1, exportableCount: highlights.length + thoughts.length,
+                  bookmarkContentNotice: "书签只记录数量，不提供正文。"
                 };
               }
               return {
@@ -8632,6 +10375,9 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
                 bookmarkContentNotice: "书签内容不可导出。"
               };
             case "preflight_bulk_export":
+              if (failBulkExportPreflightOnce && window.__e2eInvokeCounts[cmd] === 1) {
+                throw { message: "读取本地导出清单失败，请稍后重试。" };
+              }
               return bulkPreflight(args.selectedBookIds, args.excludeWithoutExportableNotes !== false);
             case "export_bulk_notes":
               if (bulkExportCommandFailure && !hasReturnedBulkExportCommandFailure) {
@@ -9129,6 +10875,7 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
       bookReviewExportDelayMs: options.bookReviewExportDelayMs ?? 0,
       bulkExportFailure: options.bulkExportFailure ?? false,
       bulkExportCommandFailure: options.bulkExportCommandFailure ?? false,
+      failBulkExportPreflightOnce: options.failBulkExportPreflightOnce ?? false,
       emptyData: options.emptyData ?? false,
       cachedBookDecision: options.cachedBookDecision ?? false,
       staleBookDecision: options.staleBookDecision ?? false,
@@ -9140,12 +10887,18 @@ async function installTauriMock(page: Page, options: MockTauriOptions = {}) {
       emptyReviewSignals: options.emptyReviewSignals ?? false,
       noRecentReadingEntries: options.noRecentReadingEntries ?? false,
       failReadingStatsSync: options.failReadingStatsSync ?? false,
+      missingReadingReviewCache: options.missingReadingReviewCache ?? false,
+      failShelfSyncOnce: options.failShelfSyncOnce ?? false,
+      recentProgressPartialFailure: options.recentProgressPartialFailure ?? false,
       longStatsAction: options.longStatsAction ?? false,
       manyReadingAssistantThreads: options.manyReadingAssistantThreads ?? false,
       bookNotesMode: options.bookNotesMode ?? "ready",
+      notebookLayoutFixture: options.notebookLayoutFixture ?? false,
       publicReviewsMode: options.publicReviewsMode,
       noteSynthesisMode: options.noteSynthesisMode,
       noteSynthesisPreviewFailure: options.noteSynthesisPreviewFailure ?? false,
+      noteSyncCoverageMode: options.noteSyncCoverageMode,
+      noteSyncMode: options.noteSyncMode,
       embeddingIndexMode: options.embeddingIndexMode,
       notionProvisioningMode: options.notionProvisioningMode ?? "none",
       notionCoverBackfillMode: options.notionCoverBackfillMode,
@@ -9618,6 +11371,21 @@ async function selectBookDecisionCandidate(page: Page, bookTitle: string) {
   await expect(candidateSection).toContainText("已选 1 / 8");
 }
 
+async function holdSettingsRead(page: Page, command: string) {
+  await page.evaluate((command) => {
+    const internals = window.__TAURI_INTERNALS__;
+    const originalInvoke = internals.invoke.bind(internals);
+    const gate = new Promise<void>((resolve) => {
+      document.addEventListener("e2e-release-settings-read", () => resolve(), { once: true });
+    });
+    internals.invoke = async (...args) => {
+      const response = originalInvoke(...args);
+      return args[0] === command ? Promise.all([gate, response]).then(([, value]) => value) : response;
+    };
+  }, command);
+  return () => page.evaluate(() => { document.dispatchEvent(new Event("e2e-release-settings-read")); });
+}
+
 async function getInvokeCount(page: Page, command: string) {
   return page.evaluate((cmd) => window.__e2eInvokeCounts?.[cmd] ?? 0, command);
 }
@@ -9641,13 +11409,17 @@ async function readDailyWorkbenchLayout(page: Page) {
     const secondary = document.querySelector(".daily-workbench-secondary");
     const title = primary?.querySelector("strong");
     const firstDetail = primary?.querySelector(".daily-workbench-detail");
+    const workspace = document.querySelector(".workspace");
+    const recentFirstRow = document.querySelector(".weread-overview-list > button");
 
     if (
       !(panel instanceof HTMLElement) ||
       !(primary instanceof HTMLElement) ||
       !(secondary instanceof HTMLElement) ||
       !(title instanceof HTMLElement) ||
-      !(firstDetail instanceof HTMLElement)
+      !(firstDetail instanceof HTMLElement) ||
+      !(workspace instanceof HTMLElement) ||
+      !(recentFirstRow instanceof HTMLElement)
     ) {
       throw new Error("今日工作台布局元素缺失");
     }
@@ -9665,6 +11437,12 @@ async function readDailyWorkbenchLayout(page: Page) {
       viewportWidth: window.innerWidth,
       panelLeft: Math.round(panelRect.left),
       panelRight: Math.round(panelRect.right),
+      primaryTop: primary.getBoundingClientRect().top,
+      primaryBottom: primary.getBoundingClientRect().bottom,
+      recentFirstRowTop: recentFirstRow.getBoundingClientRect().top,
+      recentFirstRowBottom: recentFirstRow.getBoundingClientRect().bottom,
+      workspaceTop: workspace.getBoundingClientRect().top,
+      workspaceBottom: workspace.getBoundingClientRect().bottom,
       primaryGridColumnCount: countGridColumns(primary),
       secondaryGridColumnCount: countGridColumns(secondary),
       titleBottom: Math.round(titleRect.bottom),

@@ -3,26 +3,38 @@ import type {
   ReadingPersonaAccentTone,
   ReadingPersonaPaletteGroup
 } from "./types";
-import personaBaseNf from "../assets/personas/base/persona-base-nf.png";
-import personaBaseNt from "../assets/personas/base/persona-base-nt.png";
-import personaBaseSj from "../assets/personas/base/persona-base-sj.png";
-import personaBaseSp from "../assets/personas/base/persona-base-sp.png";
-import personaPropEnfj from "../assets/personas/props/persona-prop-enfj.png";
-import personaPropEnfp from "../assets/personas/props/persona-prop-enfp.png";
-import personaPropEntj from "../assets/personas/props/persona-prop-entj.png";
-import personaPropEntp from "../assets/personas/props/persona-prop-entp.png";
-import personaPropEsfj from "../assets/personas/props/persona-prop-esfj.png";
-import personaPropEsfp from "../assets/personas/props/persona-prop-esfp.png";
-import personaPropEstj from "../assets/personas/props/persona-prop-estj.png";
-import personaPropEstp from "../assets/personas/props/persona-prop-estp.png";
-import personaPropInfj from "../assets/personas/props/persona-prop-infj.png";
-import personaPropInfp from "../assets/personas/props/persona-prop-infp.png";
-import personaPropIntj from "../assets/personas/props/persona-prop-intj.png";
-import personaPropIntp from "../assets/personas/props/persona-prop-intp.png";
-import personaPropIsfj from "../assets/personas/props/persona-prop-isfj.png";
-import personaPropIsfp from "../assets/personas/props/persona-prop-isfp.png";
-import personaPropIstj from "../assets/personas/props/persona-prop-istj.png";
-import personaPropIstp from "../assets/personas/props/persona-prop-istp.png";
+import personaCharacterEnfj from "../assets/visuals/paper-study/persona-character-enfj.webp";
+import personaCharacterEnfp from "../assets/visuals/paper-study/persona-character-enfp.webp";
+import personaCharacterEntj from "../assets/visuals/paper-study/persona-character-entj.webp";
+import personaCharacterEntp from "../assets/visuals/paper-study/persona-character-entp.webp";
+import personaCharacterEsfj from "../assets/visuals/paper-study/persona-character-esfj.webp";
+import personaCharacterEsfp from "../assets/visuals/paper-study/persona-character-esfp.webp";
+import personaCharacterEstj from "../assets/visuals/paper-study/persona-character-estj.webp";
+import personaCharacterEstp from "../assets/visuals/paper-study/persona-character-estp.webp";
+import personaCharacterInfj from "../assets/visuals/paper-study/persona-character-infj.webp";
+import personaCharacterInfp from "../assets/visuals/paper-study/persona-character-infp.webp";
+import personaCharacterIntj from "../assets/visuals/paper-study/persona-character-intj.webp";
+import personaCharacterIntp from "../assets/visuals/paper-study/persona-character-intp.webp";
+import personaCharacterIsfj from "../assets/visuals/paper-study/persona-character-isfj.webp";
+import personaCharacterIsfp from "../assets/visuals/paper-study/persona-character-isfp.webp";
+import personaCharacterIstj from "../assets/visuals/paper-study/persona-character-istj.webp";
+import personaCharacterIstp from "../assets/visuals/paper-study/persona-character-istp.webp";
+import personaPropEnfj from "../assets/visuals/paper-study/persona-prop-enfj.webp";
+import personaPropEnfp from "../assets/visuals/paper-study/persona-prop-enfp.webp";
+import personaPropEntj from "../assets/visuals/paper-study/persona-prop-entj.webp";
+import personaPropEntp from "../assets/visuals/paper-study/persona-prop-entp.webp";
+import personaPropEsfj from "../assets/visuals/paper-study/persona-prop-esfj.webp";
+import personaPropEsfp from "../assets/visuals/paper-study/persona-prop-esfp.webp";
+import personaPropEstj from "../assets/visuals/paper-study/persona-prop-estj.webp";
+import personaPropEstp from "../assets/visuals/paper-study/persona-prop-estp.webp";
+import personaPropInfj from "../assets/visuals/paper-study/persona-prop-infj.webp";
+import personaPropInfp from "../assets/visuals/paper-study/persona-prop-infp.webp";
+import personaPropIntj from "../assets/visuals/paper-study/persona-prop-intj.webp";
+import personaPropIntp from "../assets/visuals/paper-study/persona-prop-intp.webp";
+import personaPropIsfj from "../assets/visuals/paper-study/persona-prop-isfj.webp";
+import personaPropIsfp from "../assets/visuals/paper-study/persona-prop-isfp.webp";
+import personaPropIstj from "../assets/visuals/paper-study/persona-prop-istj.webp";
+import personaPropIstp from "../assets/visuals/paper-study/persona-prop-istp.webp";
 
 export type ReadingPersonaVisualCode =
   | "INTJ"
@@ -67,7 +79,7 @@ type PersonaVisualBase = Pick<PersonaVisual, "assetSrc" | "baseKey" | "baseLabel
   ariaBase: string;
 };
 
-type PersonaVisualPatch = Pick<PersonaVisual, "propAssetSrc" | "propLabel" | "shape" | "typeLabel"> & {
+type PersonaVisualPatch = Pick<PersonaVisual, "assetSrc" | "propAssetSrc" | "propLabel" | "shape" | "typeLabel"> & {
   paletteGroup: ReadingPersonaPaletteGroup;
 };
 
@@ -93,7 +105,7 @@ export const PERSONA_VISUAL_CODES: ReadingPersonaVisualCode[] = [
 const paletteFallbacks: Record<ReadingPersonaPaletteGroup, PersonaVisualBase> = {
   NT: {
     ariaBase: "知识建筑师画像，带有结构图纸和冷静蓝绿背景",
-    assetSrc: personaBaseNt,
+    assetSrc: personaCharacterIntj,
     baseKey: "NT",
     baseLabel: "知识建筑师",
     propLabel: "结构图纸",
@@ -103,7 +115,7 @@ const paletteFallbacks: Record<ReadingPersonaPaletteGroup, PersonaVisualBase> = 
   },
   NF: {
     ariaBase: "历史共情者画像，带有档案地图和玫瑰色背景",
-    assetSrc: personaBaseNf,
+    assetSrc: personaCharacterInfj,
     baseKey: "NF",
     baseLabel: "历史共情者",
     propLabel: "档案地图",
@@ -113,7 +125,7 @@ const paletteFallbacks: Record<ReadingPersonaPaletteGroup, PersonaVisualBase> = 
   },
   SJ: {
     ariaBase: "秩序型读者画像，带有笔记索引和松绿色背景",
-    assetSrc: personaBaseSj,
+    assetSrc: personaCharacterIstj,
     baseKey: "SJ",
     baseLabel: "秩序型读者",
     propLabel: "笔记索引",
@@ -123,7 +135,7 @@ const paletteFallbacks: Record<ReadingPersonaPaletteGroup, PersonaVisualBase> = 
   },
   SP: {
     ariaBase: "行动派读者画像，带有工具箱和琥珀色背景",
-    assetSrc: personaBaseSp,
+    assetSrc: personaCharacterIstp,
     baseKey: "SP",
     baseLabel: "行动派读者",
     propLabel: "工具箱",
@@ -134,22 +146,22 @@ const paletteFallbacks: Record<ReadingPersonaPaletteGroup, PersonaVisualBase> = 
 };
 
 const codeVisuals: Record<ReadingPersonaVisualCode, PersonaVisualPatch> = {
-  INTJ: { paletteGroup: "NT", propAssetSrc: personaPropIntj, propLabel: "结构图纸", shape: "archive", typeLabel: "结构规划型" },
-  INTP: { paletteGroup: "NT", propAssetSrc: personaPropIntp, propLabel: "概念碎片", shape: "spark", typeLabel: "概念探索型" },
-  ENTJ: { paletteGroup: "NT", propAssetSrc: personaPropEntj, propLabel: "路线图", shape: "map", typeLabel: "路线推进型" },
-  ENTP: { paletteGroup: "NT", propAssetSrc: personaPropEntp, propLabel: "观点卡片", shape: "spark", typeLabel: "观点碰撞型" },
-  INFJ: { paletteGroup: "NF", propAssetSrc: personaPropInfj, propLabel: "档案地图", shape: "map", typeLabel: "历史共情型" },
-  INFP: { paletteGroup: "NF", propAssetSrc: personaPropInfp, propLabel: "故事书页", shape: "archive", typeLabel: "故事漫游型" },
-  ENFJ: { paletteGroup: "NF", propAssetSrc: personaPropEnfj, propLabel: "连接线索", shape: "spark", typeLabel: "关系理解型" },
-  ENFP: { paletteGroup: "NF", propAssetSrc: personaPropEnfp, propLabel: "灵感便签", shape: "spark", typeLabel: "灵感发散型" },
-  ISTJ: { paletteGroup: "SJ", propAssetSrc: personaPropIstj, propLabel: "笔记索引", shape: "archive", typeLabel: "笔记秩序型" },
-  ISFJ: { paletteGroup: "SJ", propAssetSrc: personaPropIsfj, propLabel: "温故书签", shape: "archive", typeLabel: "温故积累型" },
-  ESTJ: { paletteGroup: "SJ", propAssetSrc: personaPropEstj, propLabel: "执行清单", shape: "tool", typeLabel: "清单推进型" },
-  ESFJ: { paletteGroup: "SJ", propAssetSrc: personaPropEsfj, propLabel: "生活札记", shape: "map", typeLabel: "经验整理型" },
-  ISTP: { paletteGroup: "SP", propAssetSrc: personaPropIstp, propLabel: "工具箱", shape: "tool", typeLabel: "工具拆解型" },
-  ISFP: { paletteGroup: "SP", propAssetSrc: personaPropIsfp, propLabel: "审美拼贴", shape: "map", typeLabel: "体验拼贴型" },
-  ESTP: { paletteGroup: "SP", propAssetSrc: personaPropEstp, propLabel: "行动标记", shape: "tool", typeLabel: "现场行动型" },
-  ESFP: { paletteGroup: "SP", propAssetSrc: personaPropEsfp, propLabel: "体验卡片", shape: "spark", typeLabel: "体验捕捉型" }
+  INTJ: { paletteGroup: "NT", assetSrc: personaCharacterIntj, propAssetSrc: personaPropIntj, propLabel: "结构图纸", shape: "archive", typeLabel: "结构规划型" },
+  INTP: { paletteGroup: "NT", assetSrc: personaCharacterIntp, propAssetSrc: personaPropIntp, propLabel: "概念碎片", shape: "spark", typeLabel: "概念探索型" },
+  ENTJ: { paletteGroup: "NT", assetSrc: personaCharacterEntj, propAssetSrc: personaPropEntj, propLabel: "路线图", shape: "map", typeLabel: "路线推进型" },
+  ENTP: { paletteGroup: "NT", assetSrc: personaCharacterEntp, propAssetSrc: personaPropEntp, propLabel: "观点卡片", shape: "spark", typeLabel: "观点碰撞型" },
+  INFJ: { paletteGroup: "NF", assetSrc: personaCharacterInfj, propAssetSrc: personaPropInfj, propLabel: "档案地图", shape: "map", typeLabel: "历史共情型" },
+  INFP: { paletteGroup: "NF", assetSrc: personaCharacterInfp, propAssetSrc: personaPropInfp, propLabel: "故事书页", shape: "archive", typeLabel: "故事漫游型" },
+  ENFJ: { paletteGroup: "NF", assetSrc: personaCharacterEnfj, propAssetSrc: personaPropEnfj, propLabel: "连接线索", shape: "spark", typeLabel: "关系理解型" },
+  ENFP: { paletteGroup: "NF", assetSrc: personaCharacterEnfp, propAssetSrc: personaPropEnfp, propLabel: "灵感便签", shape: "spark", typeLabel: "灵感发散型" },
+  ISTJ: { paletteGroup: "SJ", assetSrc: personaCharacterIstj, propAssetSrc: personaPropIstj, propLabel: "笔记索引", shape: "archive", typeLabel: "笔记秩序型" },
+  ISFJ: { paletteGroup: "SJ", assetSrc: personaCharacterIsfj, propAssetSrc: personaPropIsfj, propLabel: "温故书签", shape: "archive", typeLabel: "温故积累型" },
+  ESTJ: { paletteGroup: "SJ", assetSrc: personaCharacterEstj, propAssetSrc: personaPropEstj, propLabel: "执行清单", shape: "tool", typeLabel: "清单推进型" },
+  ESFJ: { paletteGroup: "SJ", assetSrc: personaCharacterEsfj, propAssetSrc: personaPropEsfj, propLabel: "生活札记", shape: "map", typeLabel: "经验整理型" },
+  ISTP: { paletteGroup: "SP", assetSrc: personaCharacterIstp, propAssetSrc: personaPropIstp, propLabel: "工具箱", shape: "tool", typeLabel: "工具拆解型" },
+  ISFP: { paletteGroup: "SP", assetSrc: personaCharacterIsfp, propAssetSrc: personaPropIsfp, propLabel: "审美拼贴", shape: "map", typeLabel: "体验拼贴型" },
+  ESTP: { paletteGroup: "SP", assetSrc: personaCharacterEstp, propAssetSrc: personaPropEstp, propLabel: "行动标记", shape: "tool", typeLabel: "现场行动型" },
+  ESFP: { paletteGroup: "SP", assetSrc: personaCharacterEsfp, propAssetSrc: personaPropEsfp, propLabel: "体验卡片", shape: "spark", typeLabel: "体验捕捉型" }
 };
 
 const tonePalettes: Record<ReadingPersonaAccentTone, PersonaVisualPalette> = {
@@ -186,14 +198,15 @@ const tonePalettes: Record<ReadingPersonaAccentTone, PersonaVisualPalette> = {
 export function getPersonaVisual(persona: ReadingPersona): PersonaVisual {
   const code = normalizePersonaVisualCode(persona.code);
   const codePatch = code ? codeVisuals[code] : undefined;
-  const paletteGroup = codePatch?.paletteGroup ?? persona.paletteGroup ?? "NT";
+  const group = persona.paletteGroup;
+  const paletteGroup = codePatch?.paletteGroup ?? (group && Object.prototype.hasOwnProperty.call(paletteFallbacks, group) ? group : "NT");
   const fallback = paletteFallbacks[paletteGroup];
   const label = persona.label ?? fallback.baseLabel;
   const propLabel = codePatch?.propLabel ?? fallback.propLabel;
 
   return {
     ariaLabel: `${persona.displayTitle ?? label}画像，${propLabel}作为阅读风格隐喻`,
-    assetSrc: fallback.assetSrc,
+    assetSrc: codePatch?.assetSrc ?? fallback.assetSrc,
     baseKey: fallback.baseKey,
     baseLabel: fallback.baseLabel,
     code,
@@ -212,7 +225,7 @@ export function getPersonaVisualPalette(
 }
 
 function normalizePersonaVisualCode(code?: string): ReadingPersonaVisualCode | undefined {
-  const normalized = code?.trim().toUpperCase();
+  const normalized = typeof code === "string" ? code.trim().toUpperCase() : undefined;
   if (!normalized) {
     return undefined;
   }

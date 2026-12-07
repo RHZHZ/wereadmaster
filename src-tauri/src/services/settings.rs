@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     fmt::Write,
     fs,
+    io::{ErrorKind, Write as _},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -506,8 +507,7 @@ impl SettingsService {
         let export_dir = db::active_export_dir(&self.app).map_err(AppError::Storage)?;
         fs::create_dir_all(&export_dir).map_err(|error| AppError::Storage(error.to_string()))?;
 
-        let path = next_available_export_path(&export_dir, &file_name);
-        fs::write(&path, image_bytes).map_err(|error| AppError::Storage(error.to_string()))?;
+        let path = write_unique_export_image(&export_dir, &file_name, &image_bytes)?;
 
         Ok(ExportImageResponse {
             file_name: path
@@ -1932,12 +1932,15 @@ fn sanitize_png_file_name(value: &str) -> String {
 }
 
 fn is_reserved_windows_file_stem(value: &str) -> bool {
+    let device_name = value.split('.').next().unwrap_or(value).trim_end();
     matches!(
-        value.to_ascii_uppercase().as_str(),
+        device_name.to_ascii_uppercase().as_str(),
         "CON"
             | "PRN"
             | "AUX"
             | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
             | "COM1"
             | "COM2"
             | "COM3"
@@ -1947,6 +1950,9 @@ fn is_reserved_windows_file_stem(value: &str) -> bool {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM¹"
+            | "COM²"
+            | "COM³"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -1956,26 +1962,45 @@ fn is_reserved_windows_file_stem(value: &str) -> bool {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT¹"
+            | "LPT²"
+            | "LPT³"
     )
 }
 
-fn next_available_export_path(export_dir: &Path, file_name: &str) -> PathBuf {
-    let path = export_dir.join(file_name);
-    if !path.exists() {
-        return path;
-    }
-
+fn write_unique_export_image(
+    export_dir: &Path,
+    file_name: &str,
+    image_bytes: &[u8],
+) -> Result<PathBuf, AppError> {
     let stem = Path::new(file_name)
         .file_stem()
         .map(|value| value.to_string_lossy().to_string())
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "reading-report".to_string());
 
-    for index in 1.. {
-        let candidate = export_dir.join(format!("{stem} ({index}).png"));
-        if !candidate.exists() {
-            return candidate;
+    for index in 0u64.. {
+        let path = if index == 0 {
+            export_dir.join(file_name)
+        } else {
+            export_dir.join(format!("{stem} ({index}).png"))
+        };
+        // Reserve the name and create the file in one operation, including concurrent exports.
+        let mut file = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists || path.is_dir() => continue,
+            Err(error) => return Err(AppError::Storage(error.to_string())),
+        };
+        if let Err(error) = file.write_all(image_bytes) {
+            drop(file);
+            let _ = fs::remove_file(&path);
+            return Err(AppError::Storage(error.to_string()));
         }
+        return Ok(path);
     }
 
     unreachable!("unbounded candidate search should always return");
@@ -2486,11 +2511,11 @@ mod tests {
     use super::{
         build_export_data_state, classify_notion_analysis_error, clear_ai_output_cache,
         clear_cache_tables, create_database_backup, current_unix_seconds, decode_png_base64,
-        local_backup_file_manifest, local_data_migration_file_manifest, next_available_export_path,
-        read_backup_manifest, read_data_operation_state, restore_backup_files,
-        sanitize_diagnostic_text, sanitize_png_file_name, select_custom_data_directory,
-        serialize_diagnostics_markdown, table_count, validate_backup_database,
-        validate_backup_manifest, validate_custom_data_directory, write_data_operation_state,
+        local_backup_file_manifest, local_data_migration_file_manifest, read_backup_manifest,
+        read_data_operation_state, restore_backup_files, sanitize_diagnostic_text,
+        sanitize_png_file_name, select_custom_data_directory, serialize_diagnostics_markdown,
+        table_count, validate_backup_database, validate_backup_manifest,
+        validate_custom_data_directory, write_data_operation_state, write_unique_export_image,
         DataOperationState, ExportDataState, ImaIntegrationState, IntegrationDataState,
         LocalDataState, NetworkState, NotionCoverMode, NotionCredentialStatus,
         NotionIntegrationState, ObsidianAttachmentMode, ObsidianIntegrationState,
@@ -2541,21 +2566,140 @@ mod tests {
     }
 
     #[test]
-    fn next_available_export_path_preserves_existing_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "wxreadmaster-export-test-{}",
-            current_unix_seconds()
-        ));
-        fs::create_dir_all(&dir).expect("test export dir should be created");
+    fn sanitize_png_file_name_handles_reserved_devices_with_extra_extensions() {
+        for file_name in [
+            "CON.report.png",
+            "con .report.png",
+            "NUL.backup.PNG",
+            "lpt1.monthly.png",
+            "COM¹.report.png",
+            "LPT².report.png",
+            "CONIN$.png",
+            "CONOUT$.report.png",
+        ] {
+            assert!(
+                sanitize_png_file_name(file_name).starts_with("wxreadmaster-"),
+                "reserved device name should be prefixed: {file_name}"
+            );
+        }
+        assert_eq!(
+            sanitize_png_file_name("COM10.report.png"),
+            "COM10.report.png"
+        );
+        assert_eq!(sanitize_png_file_name("CON-report.png"), "CON-report.png");
+    }
+
+    fn png_export_test_dir() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/png-export-tests");
+        fs::create_dir_all(&root).expect("test root should be created");
+        loop {
+            let dir = root.join(format!(
+                "{}-{}",
+                std::process::id(),
+                NEXT_DIR.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("test export dir should be created: {error}"),
+            }
+        }
+    }
+
+    fn png_export_test_bytes() -> Vec<u8> {
+        decode_png_base64("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
+            .expect("PNG fixture should decode")
+    }
+
+    #[test]
+    fn write_unique_export_image_preserves_existing_files_and_png_bytes() {
+        let dir = png_export_test_dir();
+        let bytes = png_export_test_bytes();
         fs::write(dir.join("report.png"), b"old").expect("existing report should be created");
 
-        let path = next_available_export_path(&dir, "report.png");
+        let first = write_unique_export_image(&dir, "report.png", &bytes)
+            .expect("first new image should save");
+        let second = write_unique_export_image(&dir, "report.png", &bytes)
+            .expect("second new image should save");
 
+        assert_eq!(first, dir.join("report (1).png"));
+        assert_eq!(second, dir.join("report (2).png"));
         assert_eq!(
-            path.file_name().and_then(|value| value.to_str()),
-            Some("report (1).png")
+            fs::read(dir.join("report.png")).expect("read old file"),
+            b"old"
         );
-        fs::remove_dir_all(dir).expect("test export dir should be removed");
+        assert_eq!(fs::read(first).expect("read first saved PNG"), bytes);
+        assert_eq!(fs::read(second).expect("read second saved PNG"), bytes);
+        fs::remove_dir_all(dir).expect("isolated test export dir should be removed");
+    }
+
+    #[test]
+    fn write_unique_export_image_keeps_concurrent_png_exports_distinct() {
+        use std::sync::{Arc, Barrier};
+        let dir = png_export_test_dir();
+        let bytes = png_export_test_bytes();
+        let barrier = Arc::new(Barrier::new(12));
+        let paths = std::thread::scope(|scope| {
+            let handles = (0..12)
+                .map(|_| {
+                    let barrier = Arc::clone(&barrier);
+                    let dir = &dir;
+                    let bytes = &bytes;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        write_unique_export_image(dir, "阅读报告.png", bytes)
+                            .expect("concurrent PNG export should save")
+                    })
+                })
+                .collect::<Vec<_>>();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("export thread should finish"))
+                .collect::<std::collections::BTreeSet<_>>()
+        });
+
+        assert_eq!(paths.len(), 12);
+        for path in paths {
+            assert_eq!(fs::read(path).expect("read complete saved PNG"), bytes);
+        }
+        assert_eq!(
+            fs::read_dir(&dir)
+                .expect("list isolated test exports")
+                .count(),
+            12
+        );
+        fs::remove_dir_all(dir).expect("isolated test export dir should be removed");
+    }
+
+    #[test]
+    fn write_unique_export_image_skips_an_existing_directory() {
+        let dir = png_export_test_dir();
+        let bytes = png_export_test_bytes();
+        let existing = dir.join("report.png");
+        fs::create_dir(&existing).expect("conflicting directory should be created");
+
+        let path = write_unique_export_image(&dir, "report.png", &bytes)
+            .expect("image should save beside conflicting directory");
+
+        assert_eq!(path, dir.join("report (1).png"));
+        assert!(existing.is_dir());
+        assert_eq!(fs::read(path).expect("read saved PNG"), bytes);
+        fs::remove_dir_all(dir).expect("isolated test export dir should be removed");
+    }
+
+    #[test]
+    fn write_unique_export_image_reports_invalid_directory_without_overwriting() {
+        let dir = png_export_test_dir();
+        let blocked = dir.join("blocked");
+        fs::write(&blocked, b"keep").expect("blocking file should be created");
+
+        assert!(
+            write_unique_export_image(&blocked, "report.png", &png_export_test_bytes()).is_err()
+        );
+        assert_eq!(fs::read(blocked).expect("read blocking file"), b"keep");
+        fs::remove_dir_all(dir).expect("isolated test export dir should be removed");
     }
 
     #[test]

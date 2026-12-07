@@ -1,0 +1,43 @@
+.bulk-export-dialog.notes-bulk-export-dialog--scrollable {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.notes-bulk-export-dialog--scrollable > .notes-bulk-export-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.notes-bulk-export-dialog--scrollable > .bulk-export-heading {
+  flex: 0 0 auto;
+}
+
+.notes-bulk-export-dialog--scrollable > .bulk-export-actions {
+  grid-row: 3;
+  flex: 0 0 auto;
+}
+
+.notes-bulk-export-body > * + * {
+  margin-top: 8px;
+}
+
+.notes-bulk-export-body .bulk-export-status p {
+  overflow-wrap: anywhere;
+}
+
+.notes-bulk-export-stop[aria-disabled="true"] {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.notes-bulk-export-item-details {
+  min-width: 0;
+}
+
+.notes-bulk-export-item-details + .text-button {
+  max-width: min(180px, 40vw);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

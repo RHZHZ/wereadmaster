@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import monthlyReportArchSceneSrc from "../../../assets/generated/monthly-report-arch-scene.png";
+import monthlyReportArchSceneSrc from "../../../assets/visuals/paper-study/report-arch.webp";
 import { PersonaIllustration } from "../../../components/PersonaIllustration";
 import { getPersonaVisual } from "../../../lib/persona-visuals";
 import {
@@ -71,7 +71,7 @@ export function MonthlyReportWidePrototype({ data }: MonthlyReportWidePrototypeP
         </header>
         <div className="monthly-report-wide-persona">
           <img src={monthlyReportArchSceneSrc} alt="" draggable={false} />
-          <PersonaIllustration visual={visual} />
+          <PersonaIllustration visual={visual} variant="wide" />
         </div>
         <footer>
           <strong>

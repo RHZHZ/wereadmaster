@@ -88,12 +88,22 @@ import { buildGuideActionText, buildGuideDetailSections } from "./reading-route/
 import { ReadingReviewPage } from "./ReadingReviewPage";
 import type { SettingsCategoryId } from "./SettingsPage";
 import { type ReadingStatsCache } from "./reading-stats-period";
+import "./reading-guide.css";
 
 type ReadingHubTab = "books" | "guides" | "report";
 type AIAssetDetailTab = "guide" | "routes" | "review";
+type AIAssetTypeFilter = "all" | AIAssetDetailTab;
 type SelectedAssetVersion = Pick<AssetVersionRef, "feature" | "scopeId" | "inputHash">;
 
+const assetTypeFilters: { id: AIAssetTypeFilter; label: string }[] = [
+  { id: "all", label: "全部" },
+  { id: "guide", label: "本书指南" },
+  { id: "routes", label: "跨书路线" },
+  { id: "review", label: "书籍复盘" }
+];
+
 type ReadingHubPageProps = {
+  mobileNavigation?: ReactNode;
   credentialStatus?: CredentialStatus;
   cache: ReadingStatsCache;
   onCacheChange: (mode: ReadingStatsMode, response: ReadingStatsResponse) => void;
@@ -101,6 +111,7 @@ type ReadingHubPageProps = {
   activeTab: ReadingHubTab;
   onOpenBookSummary: (book: NotebookBook) => void;
   onPrepareAssetUpdate: (detail: AIAssetVersionDetail, book: AIAssetDetail) => void;
+  onOpenBookshelf?: () => void;
   onOpenNotes: () => void;
   onOpenReadingAssets: () => void;
   onOpenReadingReport: () => void;
@@ -114,6 +125,7 @@ type ReadingHubPageProps = {
 };
 
 export function ReadingHubPage({
+  mobileNavigation,
   credentialStatus,
   cache,
   onCacheChange,
@@ -121,6 +133,7 @@ export function ReadingHubPage({
   activeTab,
   onOpenBookSummary,
   onPrepareAssetUpdate,
+  onOpenBookshelf,
   onOpenNotes,
   onOpenReadingAssets,
   onOpenReadingReport,
@@ -138,6 +151,7 @@ export function ReadingHubPage({
   const [assetVersionDetail, setAssetVersionDetail] = useState<AIAssetVersionDetail>();
   const [previousAssetVersionDetail, setPreviousAssetVersionDetail] = useState<AIAssetVersionDetail>();
   const [assetDetailTab, setAssetDetailTab] = useState<AIAssetDetailTab>("guide");
+  const [assetTypeFilter, setAssetTypeFilter] = useState<AIAssetTypeFilter>("all");
   const [query, setQuery] = useState("");
   const deferredQuery = useDeferredValue(query);
   const [isLoadingSummaries, setIsLoadingSummaries] = useState(false);
@@ -377,7 +391,7 @@ export function ReadingHubPage({
 
   const resolvedSummaryItems = summaryItems ?? [];
   const filteredItems = filterBookAiSummaryItems(resolvedSummaryItems, deferredQuery);
-  const filteredAssetSummaries = filterAssetSummaries(assetSummaries, deferredQuery);
+  const filteredAssetSummaries = filterAssetSummaries(assetSummaries, deferredQuery, assetTypeFilter);
   const shouldLoadCandidateIndex =
     activeTab === "books" &&
     ((!notesOverview && hasCredential) || readingStates === undefined);
@@ -460,7 +474,8 @@ export function ReadingHubPage({
     setSelectedAssetVersion(undefined);
     setAssetVersionDetail(undefined);
     setPreviousAssetVersionDetail(undefined);
-    setAssetDetailTab(item.hasSingleGuide ? "guide" : item.crossRouteCount > 0 ? "routes" : "review");
+    const defaultTab = item.hasSingleGuide ? "guide" : item.crossRouteCount > 0 ? "routes" : "review";
+    setAssetDetailTab(assetTypeFilter === "all" ? defaultTab : assetTypeFilter);
   }
 
   function handleBackToAssetList() {
@@ -491,42 +506,40 @@ export function ReadingHubPage({
   return (
     <section className="reading-hub-page" aria-label="成果">
       {activeTab === "books" ? (
-        <section className="reading-hub-books" aria-label="书籍复盘列表">
-          <div className="reading-hub-books-toolbar">
-            <div>
-              <p className="section-kicker">书籍复盘</p>
-              <h3>把单本笔记整理成阅读报告</h3>
-              <p>左侧查看已生成报告，右侧选择还没整理的书。</p>
+        <section className="reading-hub-books book-review-workspace" aria-label="书籍复盘列表">
+          <header className="browse-page-header book-review-page-header">
+            <div className="browse-page-heading">
+              {mobileNavigation}
+              <h2>书籍复盘</h2>
             </div>
-            <div className="reading-hub-toolbar-actions">
-              <label className="search-field">
-                <Search aria-hidden="true" size={18} />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={handleQueryKeyDown}
-                  placeholder="按书名、作者或复盘概览筛选"
-                />
-                {query ? (
-                  <button className="text-button bookshelf-search-clear" type="button" onClick={() => setQuery("")}>
-                    <X aria-hidden="true" size={16} />
-                    清空
-                  </button>
-                ) : null}
-              </label>
-              <button
-                className="secondary-action"
-                type="button"
-                onClick={() => setIsBookReviewExportDialogOpen(true)}
-                disabled={resolvedSummaryItems.length === 0}
-              >
-                <Download aria-hidden="true" size={16} />
-                导出书籍复盘
-              </button>
+            <button
+              className="secondary-action"
+              type="button"
+              onClick={() => setIsBookReviewExportDialogOpen(true)}
+              disabled={resolvedSummaryItems.length === 0}
+            >
+              <Download aria-hidden="true" size={16} />
+              导出书籍复盘
+            </button>
+          </header>
+          <div className="book-review-search">
+            <div className="search-field">
+              <Search aria-hidden="true" size={18} />
+              <input
+                aria-label="搜索已生成复盘"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={handleQueryKeyDown}
+                placeholder="按书名、作者或复盘概览筛选"
+              />
+              {query ? (
+                <button className="text-button bookshelf-search-clear" type="button" onClick={() => setQuery("")}>
+                  <X aria-hidden="true" size={16} />
+                  清空
+                </button>
+              ) : null}
             </div>
           </div>
-
-          <ReadingWorkflowTemplateStrip actions={workflowTemplateActions} />
 
           {error?.code === "upgrade_required" ? (
             <SkillUpgradeNotice error={error} />
@@ -564,7 +577,6 @@ export function ReadingHubPage({
             <section className="reading-hub-generated-panel" aria-label="已生成复盘">
               <div className="reading-hub-section-heading">
                 <div>
-                  <p className="section-kicker">已生成</p>
                   <h3>已生成的阅读报告</h3>
                 </div>
                 <span>{filteredItems.length} 本</span>
@@ -630,9 +642,8 @@ export function ReadingHubPage({
             <section className="review-candidate-panel" aria-label="建议生成复盘">
               <div className="review-candidate-heading">
                 <div>
-                  <p className="section-kicker">建议生成</p>
                   <h3>有笔记但还没整理</h3>
-                  <p>按想法数、总笔记数和阅读进度排序。搜索不会影响这里，生成复盘仍需手动确认。</p>
+                  <p>按想法数、笔记数和进度排序；生成前需手动确认。</p>
                 </div>
                 <span>{reviewCandidates.length} 本候选</span>
               </div>
@@ -662,11 +673,13 @@ export function ReadingHubPage({
               )}
             </section>
           </div>
+          <ReadingWorkflowTemplateStrip actions={workflowTemplateActions} />
         </section>
       ) : null}
 
       {activeTab === "guides" && selectedAssetBookId && selectedAssetVersion ? (
         <AIAssetVersionDetailView
+          mobileNavigation={mobileNavigation}
           detail={assetVersionDetail}
           previousDetail={previousAssetVersionDetail}
           isLoading={isLoadingAssetVersionDetail}
@@ -683,6 +696,7 @@ export function ReadingHubPage({
 
       {activeTab === "guides" && selectedAssetBookId && !selectedAssetVersion ? (
         <AIAssetDetailView
+          mobileNavigation={mobileNavigation}
           detail={assetDetail}
           isLoading={isLoadingAssetDetail}
           activeTab={assetDetailTab}
@@ -693,33 +707,29 @@ export function ReadingHubPage({
       ) : null}
 
       {activeTab === "guides" && !selectedAssetBookId ? (
-        <section className="reading-hub-books" aria-label="阅读指南成果列表">
-          <div className="reading-hub-books-toolbar">
-            <div>
-              <p className="section-kicker">阅读指南</p>
-              <h3>按书聚合的阅读成果</h3>
-              <p>按书归档指南、路线和复盘，方便回看、更新和导出。</p>
+        <section className="reading-guide-workspace" aria-label="阅读指南成果列表">
+          <header className="browse-page-header reading-guide-page-header">
+            <div className="browse-page-heading">
+              {mobileNavigation}
+              <h2>阅读指南</h2>
             </div>
-            <div className="reading-hub-toolbar-actions">
-              <label className="search-field">
-                <Search aria-hidden="true" size={18} />
-                <input
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                  onKeyDown={handleQueryKeyDown}
-                  placeholder="按书名、作者或阶段筛选阅读成果"
-                />
-                {query ? (
-                  <button className="text-button bookshelf-search-clear" type="button" onClick={() => setQuery("")}>
-                    <X aria-hidden="true" size={16} />
-                    清空
-                  </button>
-                ) : null}
-              </label>
+            <div className="search-field reading-guide-search">
+              <Search aria-hidden="true" size={18} />
+              <input
+                aria-label="搜索阅读成果"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={handleQueryKeyDown}
+                placeholder="按书名、作者或阶段筛选阅读成果"
+              />
+              {query ? (
+                <button className="text-button bookshelf-search-clear" type="button" onClick={() => setQuery("")}>
+                  <X aria-hidden="true" size={16} />
+                  清空
+                </button>
+              ) : null}
             </div>
-          </div>
-
-          <ReadingWorkflowTemplateStrip actions={workflowTemplateActions} />
+          </header>
 
           {error?.code === "upgrade_required" ? (
             <SkillUpgradeNotice error={error} />
@@ -730,40 +740,55 @@ export function ReadingHubPage({
             </div>
           ) : null}
 
-          <section className="reading-hub-status-strip" aria-label="阅读指南成果状态">
-            <StatusPill label="书籍" value={`${assetSummaries.length} 本`} />
-            <StatusPill label="本书指南" value={`${assetSummaries.filter((item) => item.hasSingleGuide).length} 本`} />
-            <StatusPill
-              label="跨书路线"
-              value={`${assetSummaries.reduce((total, item) => total + item.crossRouteCount, 0)} 条`}
-            />
-            <StatusPill label="最近更新" value={latestAssetTime ? formatAiTimestamp(latestAssetTime) : "暂无"} />
-          </section>
-
           <section className="reading-hub-generated-panel" aria-label="已生成阅读指南">
-            <div className="reading-hub-section-heading">
-              <div>
-                <p className="section-kicker">成果列表</p>
-                <h3>阅读指南与报告</h3>
+            {assetSummaries.length > 0 ? (
+              <div className="reading-guide-list-toolbar">
+                <div className="reading-guide-type-filters" role="group" aria-label="按成果类型筛选">
+                  {assetTypeFilters.map(({ id, label }) => (
+                    <button
+                      className="text-button"
+                      type="button"
+                      key={id}
+                      aria-pressed={assetTypeFilter === id}
+                      onClick={() => setAssetTypeFilter(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="reading-guide-list-summary" role="group" aria-label="阅读指南成果状态">
+                  <span>
+                    {filteredAssetSummaries.length === assetSummaries.length
+                      ? `书籍 ${assetSummaries.length} 本`
+                      : `书籍 ${filteredAssetSummaries.length} / ${assetSummaries.length} 本`}
+                  </span>
+                  <span>本书指南 {assetSummaries.filter((item) => item.hasSingleGuide).length} 本</span>
+                  <span>跨书路线 {assetSummaries.reduce((total, item) => total + item.crossRouteCount, 0)} 条</span>
+                  <span>最近更新：{latestAssetTime ? formatAiTimestamp(latestAssetTime) : "暂无"}</span>
+                </div>
               </div>
-              <span>{filteredAssetSummaries.length} 本</span>
-            </div>
+            ) : null}
 
             {isLoadingAssets ? (
               <section className="book-detail-loading" aria-label="正在读取阅读成果缓存">
                 <Loader2 aria-hidden="true" size={26} className="spin" />
                 <div>
-                <h3>正在读取阅读成果</h3>
+                  <h3>正在读取阅读成果</h3>
                   <p>读取已保存的 AI 结果。</p>
                 </div>
               </section>
             ) : null}
 
-            {!isLoadingAssets && assetSummaries.length === 0 ? (
+            {!isLoadingAssets && !error && assetSummaries.length === 0 ? (
               <section className="empty-inline stats-empty" aria-label="暂无阅读指南成果">
                 <Waypoints aria-hidden="true" size={28} />
                 <h3>还没有阅读成果</h3>
-                <p>从书籍详情生成本书阅读指南、跨书路线或书籍复盘后，这里会按书归档展示。</p>
+                <p>在书籍详情生成阅读指南或跨书路线后，就可以在这里回看。</p>
+                {onOpenBookshelf ? (
+                  <button className="btn-primary" type="button" onClick={onOpenBookshelf}>
+                    去书架选一本书
+                  </button>
+                ) : null}
               </section>
             ) : null}
 
@@ -771,7 +796,7 @@ export function ReadingHubPage({
               <section className="empty-inline stats-empty" aria-label="筛选无阅读成果">
                 <SearchX aria-hidden="true" size={28} />
                 <h3>没有匹配的阅读成果</h3>
-                <p>搜索只过滤当前成果列表，不影响已生成缓存。</p>
+                <p>试试调整搜索关键词或成果类型。</p>
               </section>
             ) : null}
 
@@ -783,11 +808,14 @@ export function ReadingHubPage({
               </div>
             ) : null}
           </section>
+
+          <ReadingWorkflowTemplateStrip actions={workflowTemplateActions} />
         </section>
       ) : null}
 
       {activeTab === "report" ? (
         <ReadingReviewPage
+          mobileNavigation={mobileNavigation}
           credentialStatus={credentialStatus}
           cache={cache}
           onCacheChange={onCacheChange}
@@ -807,33 +835,27 @@ export function ReadingHubPage({
   );
 }
 
-function filterAssetSummaries(items: AIAssetSummary[], query: string): AIAssetSummary[] {
+function filterAssetSummaries(items: AIAssetSummary[], query: string, type: AIAssetTypeFilter): AIAssetSummary[] {
   const normalized = query.trim().toLowerCase();
-  if (!normalized) {
-    return items;
-  }
 
-  return items.filter((item) =>
-    [
+  return items.filter((item) => {
+    if (
+      (type === "guide" && !item.hasSingleGuide) ||
+      (type === "routes" && item.crossRouteCount === 0) ||
+      (type === "review" && !item.hasBookReview)
+    ) {
+      return false;
+    }
+
+    return !normalized || [
       item.title,
       item.author,
       item.readingStage,
       item.readingStageLabel,
       item.localStatus,
       refreshReasonLabel(item.refreshReason)
-    ]
-      .filter(Boolean)
-      .some((field) => field!.toLowerCase().includes(normalized))
-  );
-}
-
-function StatusPill({ label, value }: { label: string; value: string }) {
-  return (
-    <article className="reading-hub-status-pill">
-      <span>{label}</span>
-      <strong>{value}</strong>
-    </article>
-  );
+    ].some((field) => field?.toLowerCase().includes(normalized));
+  });
 }
 
 function BookReviewAssetOverviewPanel({
@@ -1014,6 +1036,7 @@ function AIAssetCard({
 }
 
 export function AIAssetDetailView({
+  mobileNavigation,
   detail,
   isLoading,
   activeTab,
@@ -1021,6 +1044,7 @@ export function AIAssetDetailView({
   onBack,
   onOpenVersion
 }: {
+  mobileNavigation?: ReactNode;
   detail?: AIAssetDetail;
   isLoading: boolean;
   activeTab: AIAssetDetailTab;
@@ -1033,10 +1057,13 @@ export function AIAssetDetailView({
   return (
     <section className="reading-hub-books ai-asset-detail" aria-label="书籍阅读成果详情">
       <div className="ai-asset-detail-hero">
-        <button className="text-button" type="button" onClick={onBack}>
-          <ChevronLeft aria-hidden="true" size={16} />
-          返回成果
-        </button>
+        <div className="browse-page-heading reading-guide-detail-navigation">
+          {mobileNavigation}
+          <button className="text-button" type="button" onClick={onBack}>
+            <ChevronLeft aria-hidden="true" size={16} />
+            返回成果
+          </button>
+        </div>
         <div>
           <p className="section-kicker">书籍成果</p>
           <h3>{detail?.title ?? "正在读取成果详情"}</h3>
@@ -1439,6 +1466,7 @@ export function AssetVersionHistoryGroupList({
 }
 
 export function AIAssetVersionDetailView({
+  mobileNavigation,
   detail,
   previousDetail,
   isLoading,
@@ -1447,6 +1475,7 @@ export function AIAssetVersionDetailView({
   onPrepareUpdate,
   onAskInsight
 }: {
+  mobileNavigation?: ReactNode;
   detail?: AIAssetVersionDetail;
   previousDetail?: AIAssetVersionDetail;
   isLoading: boolean;
@@ -1598,10 +1627,13 @@ export function AIAssetVersionDetailView({
   return (
     <section className="reading-hub-books ai-asset-detail" aria-label="AI 结果版本详情">
       <div className="ai-asset-detail-hero">
-        <button className="text-button" type="button" onClick={onBack}>
-          <ChevronLeft aria-hidden="true" size={16} />
-          返回书籍成果详情
-        </button>
+        <div className="browse-page-heading reading-guide-detail-navigation">
+          {mobileNavigation}
+          <button className="text-button" type="button" onClick={onBack}>
+            <ChevronLeft aria-hidden="true" size={16} />
+            返回书籍成果详情
+          </button>
+        </div>
         <div>
           <p className="section-kicker">结果版本</p>
           <h3>{detail ? assetVersionStableTitle(detail, assetBook) : "正在读取完整内容"}</h3>

@@ -1,0 +1,369 @@
+{
+  "styleVersion": "paper-study-v2",
+  "base": {
+    "NT": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 316,
+        "y": 81,
+        "width": 392,
+        "height": 862
+      }
+    },
+    "NF": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 316,
+        "y": 93,
+        "width": 391,
+        "height": 837
+      }
+    },
+    "SJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 314,
+        "y": 80,
+        "width": 395,
+        "height": 864
+      }
+    },
+    "SP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 245,
+        "y": 112,
+        "width": 533,
+        "height": 800
+      }
+    }
+  },
+  "character": {
+    "INTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 316,
+        "y": 81,
+        "width": 392,
+        "height": 862
+      }
+    },
+    "INTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 274,
+        "y": 97,
+        "width": 476,
+        "height": 830
+      }
+    },
+    "ENTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 305,
+        "y": 80,
+        "width": 414,
+        "height": 864
+      }
+    },
+    "ENTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 282,
+        "y": 80,
+        "width": 459,
+        "height": 864
+      }
+    },
+    "INFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 316,
+        "y": 93,
+        "width": 391,
+        "height": 837
+      }
+    },
+    "INFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 271,
+        "y": 145,
+        "width": 481,
+        "height": 734
+      }
+    },
+    "ENFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 255,
+        "y": 97,
+        "width": 513,
+        "height": 829
+      }
+    },
+    "ENFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 334,
+        "y": 80,
+        "width": 356,
+        "height": 864
+      }
+    },
+    "ISTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 314,
+        "y": 80,
+        "width": 395,
+        "height": 864
+      }
+    },
+    "ISFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 295,
+        "y": 91,
+        "width": 434,
+        "height": 842
+      }
+    },
+    "ESTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 331,
+        "y": 80,
+        "width": 362,
+        "height": 864
+      }
+    },
+    "ESFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 293,
+        "y": 80,
+        "width": 437,
+        "height": 864
+      }
+    },
+    "ISTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 245,
+        "y": 112,
+        "width": 533,
+        "height": 800
+      }
+    },
+    "ISFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 238,
+        "y": 101,
+        "width": 548,
+        "height": 822
+      }
+    },
+    "ESTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 255,
+        "y": 83,
+        "width": 514,
+        "height": 858
+      }
+    },
+    "ESFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 272,
+        "y": 80,
+        "width": 479,
+        "height": 864
+      }
+    }
+  },
+  "prop": {
+    "INTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 124,
+        "y": 149,
+        "width": 775,
+        "height": 726
+      }
+    },
+    "INTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 125,
+        "y": 169,
+        "width": 774,
+        "height": 685
+      }
+    },
+    "ENTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 123,
+        "y": 162,
+        "width": 778,
+        "height": 700
+      }
+    },
+    "ENTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 124,
+        "y": 166,
+        "width": 776,
+        "height": 692
+      }
+    },
+    "INFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 121,
+        "y": 157,
+        "width": 781,
+        "height": 710
+      }
+    },
+    "INFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 121,
+        "y": 174,
+        "width": 781,
+        "height": 676
+      }
+    },
+    "ENFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 121,
+        "y": 137,
+        "width": 781,
+        "height": 749
+      }
+    },
+    "ENFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 121,
+        "y": 165,
+        "width": 781,
+        "height": 694
+      }
+    },
+    "ISTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 233,
+        "y": 173,
+        "width": 557,
+        "height": 678
+      }
+    },
+    "ISFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 173,
+        "y": 202,
+        "width": 678,
+        "height": 619
+      }
+    },
+    "ESTJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 187,
+        "y": 148,
+        "width": 649,
+        "height": 727
+      }
+    },
+    "ESFJ": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 131,
+        "y": 184,
+        "width": 762,
+        "height": 655
+      }
+    },
+    "ISTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 125,
+        "y": 119,
+        "width": 773,
+        "height": 786
+      }
+    },
+    "ISFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 121,
+        "y": 140,
+        "width": 782,
+        "height": 743
+      }
+    },
+    "ESTP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 174,
+        "y": 121,
+        "width": 676,
+        "height": 781
+      }
+    },
+    "ESFP": {
+      "width": 1024,
+      "height": 1024,
+      "bounds": {
+        "x": 122,
+        "y": 141,
+        "width": 780,
+        "height": 742
+      }
+    }
+  }
+}

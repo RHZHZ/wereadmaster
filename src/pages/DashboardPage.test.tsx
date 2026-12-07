@@ -82,7 +82,7 @@ describe("dashboard page reading persona overview", () => {
     expect(item).toBeUndefined();
   });
 
-  test("renders daily workbench primary action before auxiliary actions", () => {
+  test("keeps one workbench and recent-reading module with recoverable empty-cache state", () => {
     const markup = renderToStaticMarkup(
       <DashboardPage
         credentialStatus={{ hasCredential: true }}
@@ -109,14 +109,56 @@ describe("dashboard page reading persona overview", () => {
     expect(markup).toContain("今日最值得做");
     expect(markup).toContain("为什么现在做");
     expect(markup).toContain("完成后得到");
-    expect(markup).toContain("今日卡片");
+    expect(markup).toContain("当前还没有本地书架缓存");
+    expect(markup).toContain("同步书架缓存");
+    expect(markup).toContain("同步书架</span>");
     expect(markup).toContain("本地进展");
     expect(markup).toContain("阅读进度");
-    expect(markup).toContain("先同步书架缓存");
-    expect(markup).toContain("辅助动作");
-    expect(markup.indexOf("今日最值得做")).toBeLessThan(markup.indexOf("辅助动作"));
-    expect(markup.indexOf("辅助动作")).toBeLessThan(markup.indexOf("今日卡片"));
-    expect(markup.indexOf("今日卡片")).toBeLessThan(markup.indexOf("阅读进度"));
+    expect(markup).toContain("笔记概览尚未读取");
+    expect(markup).not.toContain("笔记 <b>0</b> 条");
+    expect(markup).not.toContain("今日卡片");
+    expect(markup).not.toContain("辅助动作");
+    expect(markup).not.toContain("最近阅读内容");
+    expect(markup).not.toContain("dashboard-recommend-card");
+    expect(markup.match(/class=\"daily-workbench-panel\"/g)).toHaveLength(1);
+    expect(markup.match(/class=\"weread-overview-card\"/g)).toHaveLength(1);
+    expect(markup.indexOf("总览状态")).toBeLessThan(markup.indexOf("今日最值得做"));
+    expect(markup.indexOf("今日最值得做")).toBeLessThan(markup.indexOf("最近 5 本电子书"));
+    expect(markup.indexOf("最近 5 本电子书")).toBeLessThan(markup.indexOf("本地阅读队列"));
+    expect(markup.indexOf("本地阅读队列")).toBeLessThan(markup.indexOf("本地进展"));
+    expect(markup.indexOf("本地进展")).toBeLessThan(markup.indexOf("近期阅读摘要"));
+  });
+
+  test("keeps one clear connection action before local data is available", () => {
+    const markup = renderToStaticMarkup(
+      <DashboardPage
+        credentialStatus={{ hasCredential: false }}
+        isLoading={false}
+        isSyncing={false}
+        onSync={() => undefined}
+        onOpenBookshelf={() => undefined}
+        onOpenNotes={() => undefined}
+        onOpenStats={() => undefined}
+        onOpenReadingReview={() => undefined}
+        onOpenDiscovery={() => undefined}
+        onOpenShelfEntry={() => undefined}
+        onOpenBookNotes={() => undefined}
+        onOpenCandidateBook={() => undefined}
+        onOpenSettings={() => undefined}
+        onOpenReadingRoute={() => undefined}
+        onOpenBookDecision={() => undefined}
+        readingStatsCache={{}}
+        onReadingStatsCacheChange={() => undefined}
+      />
+    );
+
+    expect(markup).toContain("dashboard-grid--onboarding");
+    expect(markup).toContain("连接微信读书");
+    expect(markup).toContain("API Key 会保存到本机安全存储");
+    expect(markup.match(/<button/g)).toHaveLength(1);
+    expect(markup).not.toContain("总览快捷入口");
+    expect(markup).not.toContain("今日阅读工作台");
+    expect(markup).not.toContain("今日卡片");
   });
 
   test("renders monthly reading persona instead of the legacy habit profile card", () => {

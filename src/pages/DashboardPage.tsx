@@ -14,7 +14,8 @@ import {
   Sparkles
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import heroReadingDashboard from "../assets/hero-reading-dashboard.png";
+import heroReadingDashboard from "../assets/visuals/paper-study/hero-study.webp";
+import heroReadingDashboardMobile from "../assets/visuals/paper-study/hero-study-mobile.webp";
 import { PersonaIllustration } from "../components/PersonaIllustration";
 import { buildReadingPersona, calculateTotalNotes, resolveReadingPersona } from "../lib/business-rules";
 import { formatUnixDate } from "../lib/formatters";
@@ -25,6 +26,7 @@ import {
 } from "./dashboard-workbench-actions";
 import {
   buildDailyReadingCard,
+  shouldShowDailyReadingCard,
   type DailyReadingCard
 } from "./dashboard-daily-card";
 import {
@@ -37,7 +39,6 @@ import {
   getAiSettingsState,
   getBookDetail,
   getLatestReadingStatsReview,
-  getRecommendations,
   getReadingStats,
   listBookNotesSummaries,
   listReadingItemStates,
@@ -153,8 +154,6 @@ export function DashboardPage({
   const [reviewSuggestion, setReviewSuggestion] = useState<ReadingStatsAiReviewResponse>();
   const [reviewSuggestionError, setReviewSuggestionError] = useState<string>();
   const [bookReviewSummaries, setBookReviewSummaries] = useState<BookAiSummaryListItem[]>();
-  const [recommendedBooks, setRecommendedBooks] = useState<SearchResult[]>([]);
-  const [recommendationSource, setRecommendationSource] = useState<"remote" | "candidate">("candidate");
   const [overviewProgressByBookId, setOverviewProgressByBookId] = useState<Record<string, ReadingProgress>>({});
   const [isOverviewRefreshing, setIsOverviewRefreshing] = useState(false);
   const [overviewError, setOverviewError] = useState<CommandErrorInfo>();
@@ -229,8 +228,6 @@ export function DashboardPage({
     () => overviewPersona.status === "insufficient" ? undefined : getPersonaVisual(overviewPersona),
     [overviewPersona]
   );
-  const candidateRecommendations = useMemo(() => buildCandidateRecommendations(candidateItems), [candidateItems]);
-  const dashboardRecommendations = recommendedBooks.length > 0 ? recommendedBooks : candidateRecommendations;
   const todayActions = useMemo(
     () =>
       buildTodayActions({
@@ -573,44 +570,6 @@ export function DashboardPage({
     };
   }, [hasCredential, monthlyStats, onReadingStatsCacheChange]);
 
-  useEffect(() => {
-    let isMounted = true;
-
-    async function loadRecommendations() {
-      if (!hasCredential) {
-        setRecommendedBooks([]);
-        setRecommendationSource("candidate");
-        return;
-      }
-
-      try {
-        const response = await getRecommendations({ count: 6 });
-        if (!isMounted) {
-          return;
-        }
-
-        if (response.result.books.length > 0) {
-          setRecommendedBooks(response.result.books);
-          setRecommendationSource("remote");
-        } else {
-          setRecommendedBooks([]);
-          setRecommendationSource("candidate");
-        }
-      } catch {
-        if (isMounted) {
-          setRecommendedBooks([]);
-          setRecommendationSource("candidate");
-        }
-      }
-    }
-
-    void loadRecommendations();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [hasCredential]);
-
   const localQueueItemCount =
     continueItems.length + reviewItems.length + candidateItems.length;
   const isQueuePanelVisible = hasCredential || localQueueItemCount > 0;
@@ -621,79 +580,94 @@ export function DashboardPage({
 
   return (
     <section
-      className={`dashboard-grid${hasCredential ? "" : " dashboard-grid--onboarding"}`}
+      className={`dashboard-grid ${hasCredential ? "dashboard-grid--connected" : "dashboard-grid--onboarding"}`}
       aria-label="阅读总览"
     >
-      <article className="hero-panel">
-        <img src={heroReadingDashboard} alt="" />
+      {hasCredential ? (
+        <article className="dashboard-summary" aria-label="总览状态">
+          <picture className="dashboard-summary-art" aria-hidden="true">
+            <img
+              src={heroReadingDashboardMobile}
+              alt=""
+              decoding="async"
+              onLoad={(event) => { event.currentTarget.style.visibility = ""; }}
+              onError={(event) => { event.currentTarget.style.visibility = "hidden"; }}
+            />
+          </picture>
+          <div className="dashboard-summary-copy">
+            <div className="dashboard-summary-intro">
+              <strong>从最近读过的书，继续今天的阅读。</strong>
+              <span className="dashboard-connection">
+                <CheckCircle2 aria-hidden="true" size={14} />
+                已连接本地阅读工作台
+              </span>
+            </div>
+            <div className="dashboard-summary-meta" aria-label="书架摘要">
+              <span>书架条目 <b>{isLoading ? "读取中" : summary?.totalVisibleEntries ?? 0}</b></span>
+              <span>公开 / 私密 <b>{summary?.publicCount ?? 0} / {summary?.secretCount ?? 0}</b></span>
+              <span title={lastSyncText.detail}>最近同步 <b>{lastSyncText.value}</b></span>
+            </div>
+          </div>
+          <div className="dashboard-summary-actions">
+            <button className="sync-button" type="button" onClick={onSync} disabled={isSyncing}>
+              <RefreshCw aria-hidden="true" size={16} className={isSyncing ? "spin" : ""} />
+              <span>{isSyncing ? "同步中" : "同步书架"}</span>
+            </button>
+            <button className="text-button" type="button" onClick={onOpenSettings}>打开设置</button>
+          </div>
+          <nav className="dashboard-quick-actions" aria-label="总览快捷入口">
+            <button className="hero-action" type="button" onClick={onOpenBookshelf}>
+              <Library aria-hidden="true" size={16} />查看书架
+            </button>
+            <button className="hero-action" type="button" onClick={onOpenNotes}>
+              <BookMarked aria-hidden="true" size={16} />查看笔记
+            </button>
+            <button className="hero-action" type="button" onClick={onOpenReadingReview}>
+              <BarChart3 aria-hidden="true" size={16} />阅读复盘
+            </button>
+            <button className="hero-action" type="button" onClick={onOpenDiscovery}>
+              <Compass aria-hidden="true" size={16} />发现书籍
+            </button>
+          </nav>
+          {showShelfErrorMessage && shelfErrorText ? (
+            <div className="dashboard-recovery" role="status">
+              <StatusMessage tone="error" icon={<AlertCircle aria-hidden="true" size={18} />} text={shelfErrorText} />
+            </div>
+          ) : !hasShelfData && !error ? (
+            <div className="dashboard-recovery" role="status">
+              <StatusMessage
+                tone="neutral"
+                icon={<Database aria-hidden="true" size={18} />}
+                text="当前还没有本地书架缓存。点击同步后会写入书架数据和同步状态。"
+              />
+            </div>
+          ) : null}
+        </article>
+      ) : (
+      <article className="hero-panel paper-study-hero">
+        <picture>
+          <source media="(max-width: 640px)" srcSet={heroReadingDashboardMobile} />
+          <img
+            src={heroReadingDashboard}
+            alt=""
+            decoding="async"
+            onLoad={(event) => { event.currentTarget.style.visibility = ""; }}
+            onError={(event) => { event.currentTarget.style.visibility = "hidden"; }}
+          />
+        </picture>
         <div className="hero-copy">
           <p className="section-kicker">阅读工作台</p>
           <h3>把微信读书里的阅读记录，整理成你的本机阅读工作台。</h3>
-          <p>
-            {hasCredential
-              ? "这里会优先读取本机缓存，帮助你继续阅读、复盘和整理输出。"
-              : "先在设置里保存 API Key，再把自己的书架、笔记和统计同步到本机。"}
-          </p>
-          <div className="dashboard-quick-actions" aria-label="总览快捷入口">
-            <button className="hero-action hero-action--primary" type="button" onClick={onOpenBookshelf}>
-              <Library aria-hidden="true" size={18} />
-              查看书架
-            </button>
-            <button className="hero-action" type="button" onClick={onOpenNotes}>
-              <BookMarked aria-hidden="true" size={18} />
-              查看笔记
-            </button>
-            <button className="hero-action" type="button" onClick={onOpenReadingReview}>
-              <BarChart3 aria-hidden="true" size={18} />
-              阅读复盘
-            </button>
-            <button className="hero-action" type="button" onClick={onOpenDiscovery}>
-              <Compass aria-hidden="true" size={18} />
-              发现书籍
-            </button>
-          </div>
+          <p>先在设置里保存 API Key，再把自己的书架、笔记和统计同步到本机。</p>
+          <button className="hero-action hero-action--primary" type="button" onClick={onOpenSettings}>
+            <KeyRound aria-hidden="true" size={18} />
+            连接微信读书
+            <ArrowRight aria-hidden="true" size={16} />
+          </button>
+          <p className="dashboard-onboarding-hint">API Key 会保存到本机安全存储，页面不会显示密钥。</p>
         </div>
       </article>
-
-      {hasCredential ? (
-      <section className="metric-grid" aria-label="核心指标">
-        <MetricCard
-          label="书架条目"
-          value={isLoading ? "读取中" : String(summary?.totalVisibleEntries ?? 0)}
-          detail="含电子书、有声书和文章收藏"
-        />
-        <MetricCard
-          label="公开 / 私密"
-          value={`${summary?.publicCount ?? 0} / ${summary?.secretCount ?? 0}`}
-          detail="私密条目只在本机展示"
-        />
-        <MetricCard
-          label="最近同步"
-          value={lastSyncText.value}
-          detail={lastSyncText.detail}
-        />
-      </section>
-      ) : null}
-
-      <article className={`dashboard-status-strip ${hasCredential ? "is-connected" : "is-warning"}`}>
-        {hasCredential ? <CheckCircle2 aria-hidden="true" size={18} /> : <KeyRound aria-hidden="true" size={18} />}
-        <div>
-          <strong>{hasCredential ? "已连接本地阅读工作台" : "先连接微信读书，建立阅读数据基础"}</strong>
-          <span>
-            {hasCredential
-              ? "仅通过本机服务读取，API Key 保存在本机安全存储中。"
-              : "API Key 会保存到本机安全存储，页面不会显示密钥。"}
-          </span>
-        </div>
-        <button
-          className={hasCredential ? "text-button" : "secondary-action"}
-          type="button"
-          onClick={onOpenSettings}
-        >
-          打开设置
-          <ArrowRight aria-hidden="true" size={16} />
-        </button>
-      </article>
+      )}
 
       {hasCredential ? (
         <DailyWorkbenchPanel
@@ -719,41 +693,51 @@ export function DashboardPage({
       />
       ) : null}
 
-      {hasCredential ? (
-      <article className="today-actions-panel" aria-label="今日可做">
-        <div className="activity-heading">
-          <div>
-            <p className="section-kicker">今日可做</p>
-            <h3>辅助动作</h3>
-          </div>
-          <span>{todayActions.length} 项</span>
-        </div>
-        <div className="today-action-list">
-          {todayActions.map((item) => (
-            <button
-              className="today-action-card"
-              type="button"
-              key={item.title}
-              onClick={item.onClick}
-              title={`${item.title}：${item.description}`}
-            >
-              <span className={`today-action-icon is-${item.tone}`}>{item.icon}</span>
-              <span>
-                <strong>{item.title}</strong>
-                <small>{item.description}</small>
-              </span>
-              <ArrowRight aria-hidden="true" size={16} />
-            </button>
-          ))}
-        </div>
-      </article>
+      {hasCredential && shouldShowDailyReadingCard(dailyReadingCard, workbenchActions) ? (
+        <DailyReadingCardPanel card={dailyReadingCard} onClick={handleDailyReadingCardClick} />
       ) : null}
 
-      {hasCredential ? (
-        <>
-          <DailyReadingCardPanel card={dailyReadingCard} onClick={handleDailyReadingCardClick} />
+      {isQueuePanelVisible ? (
+        <article className="dashboard-queue-panel" aria-label="本地阅读队列">
+          <div className="activity-heading">
+            <div>
+              <p className="section-kicker">本地队列</p>
+              <h3>继续读、待整理和候选书</h3>
+              <p>只读取本机缓存和本地整理状态，不写回微信读书。</p>
+            </div>
+            <span>{localQueueItemCount} 项</span>
+          </div>
           <DashboardLocalProgressPanel progress={localProgress} />
-        </>
+          {readingStateError ? (
+            <StatusMessage tone="error" icon={<AlertCircle aria-hidden="true" size={18} />} text={readingStateError} />
+          ) : null}
+          <div className="dashboard-queue-grid">
+            <DashboardQueueColumn
+              title="继续读"
+              count={continueItems.length}
+              items={continueItems}
+              emptyText={isLoading ? "正在读取书架缓存。" : "暂无最近阅读的电子书。"}
+              emptyActionLabel="查看书架"
+              onEmptyAction={onOpenBookshelf}
+            />
+            <DashboardQueueColumn
+              title="待整理"
+              count={reviewItems.length}
+              items={reviewItems}
+              emptyText={isLoadingReadingStates ? "正在读取本地整理状态。" : "暂无本地待整理书籍，可在详情页标记或先同步笔记。"}
+              emptyActionLabel="查看笔记"
+              onEmptyAction={onOpenNotes}
+            />
+            <DashboardQueueColumn
+              title="本地候选"
+              count={candidateItems.length}
+              items={candidateItems}
+              emptyText={isLoadingReadingStates ? "正在读取本地候选。" : "暂无候选书，可在发现页搜索后保存。"}
+              emptyActionLabel="去发现"
+              onEmptyAction={onOpenDiscovery}
+            />
+          </div>
+        </article>
       ) : null}
 
       {hasCredential ? (
@@ -862,148 +846,9 @@ export function DashboardPage({
             <p>{reviewSuggestionError ? "复盘缓存暂不可用" : "生成月度复盘后，这里会显示 2-3 条下一步建议。"}</p>
           )}
         </article>
-
-        <article className="dashboard-recommend-card">
-          <div className="dashboard-mini-heading">
-            <p className="section-kicker">推荐书籍</p>
-            <span>{recommendationSource === "remote" ? "推荐" : "候选"}</span>
-            <button className="text-button" type="button" onClick={onOpenDiscovery}>
-              发现
-              <ArrowRight aria-hidden="true" size={15} />
-            </button>
-          </div>
-          {dashboardRecommendations.length > 0 ? (
-            <div className="dashboard-recommend-covers">
-              {dashboardRecommendations.map((book) => (
-                <button key={book.bookId} type="button" onClick={() => onOpenCandidateBook(book)} aria-label={`打开《${book.title}》详情`}>
-                  {book.cover ? <img src={book.cover} alt="" /> : <BookOpen aria-hidden="true" size={22} />}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p>还没有候选书或推荐缓存。</p>
-          )}
-        </article>
       </section>
       ) : null}
 
-      {isQueuePanelVisible ? (
-      <article className="dashboard-queue-panel" aria-label="本地阅读队列">
-        <div className="activity-heading">
-          <div>
-            <p className="section-kicker">本地队列</p>
-            <h3>继续读、待整理和候选书</h3>
-            <p>只读取本机缓存和本地整理状态，不写回微信读书。</p>
-          </div>
-          <span>{continueItems.length + reviewItems.length + candidateItems.length} 项</span>
-        </div>
-
-        {readingStateError ? (
-          <StatusMessage
-            tone="error"
-            icon={<AlertCircle aria-hidden="true" size={18} />}
-            text={readingStateError}
-          />
-        ) : null}
-
-        <div className="dashboard-queue-grid">
-          <DashboardQueueColumn title="继续读" count={continueItems.length} items={continueItems} emptyText={isLoading ? "正在读取书架缓存。" : "暂无最近阅读的电子书。"} emptyActionLabel="查看书架" onEmptyAction={onOpenBookshelf} />
-          <DashboardQueueColumn
-            title="待整理"
-            count={reviewItems.length}
-            items={reviewItems}
-            emptyText={
-              isLoadingReadingStates
-                ? "正在读取本地整理状态。"
-                : "暂无本地待整理书籍，可在详情页标记或先同步笔记。"
-            }
-            emptyActionLabel="查看笔记"
-            onEmptyAction={onOpenNotes}
-          />
-          <DashboardQueueColumn
-            title="本地候选"
-            count={candidateItems.length}
-            items={candidateItems}
-            emptyText={
-              isLoadingReadingStates
-                ? "正在读取本地候选。"
-                : "暂无候选书，可在发现页搜索后保存。"
-            }
-            emptyActionLabel="去发现"
-            onEmptyAction={onOpenDiscovery}
-          />
-        </div>
-      </article>
-      ) : null}
-
-      {hasCredential ? (
-      <article className="activity-panel">
-        <div className="activity-heading">
-          <div>
-            <p className="section-kicker">继续阅读</p>
-            <h3>{hasShelfData ? "最近打开的内容" : "还没有书架数据"}</h3>
-          </div>
-          <button className="sync-button" type="button" onClick={onSync} disabled={!hasCredential || isSyncing}>
-            <RefreshCw aria-hidden="true" size={18} className={isSyncing ? "spin" : ""} />
-            <span>{isSyncing ? "同步中" : "同步书架"}</span>
-          </button>
-        </div>
-
-        {showShelfErrorMessage && shelfErrorText ? (
-          <StatusMessage tone="error" icon={<AlertCircle aria-hidden="true" size={18} />} text={shelfErrorText} />
-        ) : null}
-
-        {hasCredential && !hasShelfData && !error ? (
-          <StatusMessage
-            tone="neutral"
-            icon={<Database aria-hidden="true" size={18} />}
-            text="当前还没有本地书架缓存。点击同步后会写入书架数据和同步状态。"
-          />
-        ) : null}
-
-        {hasShelfData ? (
-          <>
-            <div className="shelf-breakdown" aria-label="书架分类">
-              <span>电子书 {summary?.bookCount ?? 0}</span>
-              <span>有声书 {summary?.albumCount ?? 0}</span>
-              <span>文章收藏 {summary?.mpCount ?? 0}</span>
-            </div>
-            <div className="dashboard-recent-list" aria-label="最近阅读内容">
-              {recentEntries.length > 0 ? (
-                recentEntries.map((entry) => (
-                  <button
-                    key={entry.id}
-                    className="dashboard-recent-item"
-                    type="button"
-                    onClick={() => onOpenShelfEntry(entry)}
-                  >
-                    <span className="dashboard-recent-cover">
-                      {entry.cover ? <img src={entry.cover} alt="" /> : <BookOpen aria-hidden="true" size={20} />}
-                    </span>
-                    <span>
-                      <strong>{entry.title}</strong>
-                      <small>{formatRecentMeta(entry)}</small>
-                    </span>
-                    <ArrowRight aria-hidden="true" size={16} />
-                  </button>
-                ))
-              ) : (
-                <StatusMessage
-                  tone="neutral"
-                  icon={<BookOpen aria-hidden="true" size={18} />}
-                  text="本地书架里还没有可继续推进的电子书，可以先从书架打开一本书建立阅读节奏。"
-                />
-              )}
-            </div>
-          </>
-        ) : null}
-
-        <button className="secondary-action" type="button" onClick={onOpenBookshelf}>
-          <Library aria-hidden="true" size={18} />
-          查看书架
-        </button>
-      </article>
-      ) : null}
     </section>
   );
 }
@@ -1103,14 +948,6 @@ function buildCandidateItems(
       onClick: () => onOpenCandidateBook(book)
     };
   });
-}
-
-function buildCandidateRecommendations(items: DashboardQueueItem[]): SearchResult[] {
-  return items.slice(0, 6).map((item) => ({
-    bookId: item.id.replace(/^candidate-/, ""),
-    title: item.title,
-    cover: item.cover
-  }));
 }
 
 export function buildUnprocessedInsightItem({
@@ -1567,18 +1404,19 @@ function WereadOverviewCard({
       </div>
 
       <div className="weread-overview-metrics" aria-label="微信读书概况指标">
-        <div>
-          <span>书架条目</span>
-          <strong>{summary?.totalVisibleEntries ?? 0}</strong>
+        <div aria-label="书架分类">
           <small>
-            {summary?.bookCount ?? 0} 电子书 · {summary?.albumCount ?? 0} 有声书
-            {summary?.mpCount ? ` · ${summary.mpCount} 文章收藏` : ""}
+            电子书 {summary?.bookCount ?? 0} · 有声书 {summary?.albumCount ?? 0} · 文章收藏 {summary?.mpCount ?? 0}
           </small>
         </div>
         <div>
-          <span>笔记概况</span>
-          <strong>{notesSummary?.totalNoteCount ?? 0}</strong>
-          <small>{notesSummary?.totalBookCount ?? 0} 本有笔记</small>
+          <small>
+            {notesSummary ? (
+              <>笔记 <b>{notesSummary.totalNoteCount}</b> 条 · {notesSummary.totalBookCount} 本有笔记</>
+            ) : (
+              "笔记概览尚未读取"
+            )}
+          </small>
         </div>
       </div>
 
@@ -1633,7 +1471,7 @@ function WereadOverviewCard({
 
 function DashboardLocalProgressPanel({ progress }: { progress: DashboardLocalProgress }) {
   return (
-    <article className="dashboard-local-progress-card" aria-label="本地进展">
+    <section className="dashboard-local-progress-card" aria-label="本地进展">
       <div className="dashboard-local-progress-heading">
         <div>
           <p className="section-kicker">本地进展</p>
@@ -1660,7 +1498,7 @@ function DashboardLocalProgressPanel({ progress }: { progress: DashboardLocalPro
           <p>{progress.highlight.body}</p>
         </div>
       </div>
-    </article>
+    </section>
   );
 }
 
@@ -1753,18 +1591,6 @@ function formatWorkbenchEffortLabel(effort: DailyWorkbenchAction["effort"]): str
   }
 
   return "轻量 5 分钟";
-}
-
-function MetricCard({ label, value, detail }: { label: string; value: string; detail: string }) {
-  return (
-    <article className="metric-card">
-      <div>
-        <span>{label}</span>
-        <p>{detail}</p>
-      </div>
-      <strong>{value}</strong>
-    </article>
-  );
 }
 
 function DashboardQueueColumn({

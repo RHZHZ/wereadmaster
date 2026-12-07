@@ -195,6 +195,13 @@ export type RetrievalDiagnostic = {
     | "notRequested";
   availableItemCount?: number;
   matchedItemCount?: number;
+  matchedCountMeaning?:
+    | "exactLexicalMatches"
+    | "lexicalCandidates"
+    | "hybridCandidates"
+    | "semanticCandidates"
+    | "recentCandidates"
+    | "unknown";
   includedItemCount?: number;
   coverage?: "exhaustiveMatch" | "sampled";
   indexStatus?: "ready" | "missing" | "building" | "failed" | "cancelled" | "superseded";
@@ -417,13 +424,25 @@ export type ReadingAssistantNoteSearchOutput = {
   queryText: string;
   mode: "recent" | "lexical" | "likeFallback" | "hybrid" | "hybridFallback";
   coverage: "sampled" | "exhaustiveMatch";
+  availableItemCount?: number;
   matchedItemCount: number;
+  matchedCountMeaning?:
+    | "exactLexicalMatches"
+    | "lexicalCandidates"
+    | "hybridCandidates"
+    | "semanticCandidates"
+    | "recentCandidates"
+    | "unknown";
   includedItemCount: number;
   truncated: boolean;
   hasMore: boolean;
   nextCursor?: string;
   noteTypes: Array<"highlight" | "thought">;
   items: ReadingAssistantNoteSearchItem[];
+  syncCoverage?: "complete" | "partial";
+  coverageRevision?: string;
+  searchCorpusRevision?: string;
+  lastSyncAt?: string;
 };
 
 export type ReadingAssistantNoteSearchRequest = {
@@ -432,6 +451,98 @@ export type ReadingAssistantNoteSearchRequest = {
   query: string;
   cursor?: string;
   pageLimit?: number;
+  syncIntent?: "localOnly" | "syncBeforeSearch";
+  syncJobId?: string;
+};
+
+export type NoteSyncScope = "book" | "knownBooks" | "library";
+
+export type NoteSyncJobStatus =
+  | "queued"
+  | "running"
+  | "indexing"
+  | "completed"
+  | "partial"
+  | "failed"
+  | "cancel_requested"
+  | "cancelled";
+
+export type NoteSyncBookProgress = {
+  bookId: string;
+  title?: string;
+  status: "queued" | "syncing" | "completed" | "partial" | "failed" | "skipped" | string;
+  pageIndex: number;
+  receivedNotes: number;
+  committedNotes: number;
+  errorCode?: string;
+  errorMessage?: string;
+  updatedAt: string;
+};
+
+export type NoteSyncJob = {
+  id: string;
+  accountScope?: string;
+  scope: NoteSyncScope;
+  requestedBookId?: string;
+  reason: string;
+  status: NoteSyncJobStatus;
+  confirmedByUser: boolean;
+  willSearchAfterCompletion: boolean;
+  totalBooks: number;
+  completedBooks: number;
+  receivedNotes: number;
+  committedNotes: number;
+  failedBooks: number;
+  coverageRevision?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  cancelRequestedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string;
+};
+
+export type NoteSyncJobResponse = {
+  job: NoteSyncJob;
+  books: NoteSyncBookProgress[];
+};
+
+export type StartNoteSyncRequest = {
+  scope: NoteSyncScope;
+  bookId?: string;
+  reason: string;
+  confirmedByUser: boolean;
+  willSearchAfterCompletion: boolean;
+};
+
+export type NoteSyncStartResponse = {
+  created: boolean;
+  job: NoteSyncJob;
+};
+
+export type NoteSyncCancelResponse = {
+  accepted: boolean;
+  jobId: string;
+  status: NoteSyncJobStatus;
+};
+
+export type ReadingAssistantNoteSyncCoverage = {
+  scope: "book" | "knownBooks" | "library";
+  knownBookCount: number;
+  syncedBookCount: number;
+  partialBookCount: number;
+  localNoteCount: number;
+  retrievableNoteCount: number;
+  sourceCoverage: "unknown" | "localOnly" | "partial" | "complete" | "localSyncedOnly";
+  lastSuccessfulSyncAt?: string;
+  coverageRevision: string;
+  remoteCompleteness: "complete" | "partial" | "unknown";
+  indexState: {
+    lexical: "ready" | "likeFallback" | "missing";
+    embedding: "ready" | "building" | "failed" | "notConfigured";
+    embeddingFreshness: "fresh" | "stale" | "unknown";
+  };
+  syncState?: SyncState;
 };
 
 export type ReadingAssistantMessageOutput = {

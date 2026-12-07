@@ -8,8 +8,12 @@ use crate::{
         targets::{MultiTargetExportRequest, MultiTargetExportResponse},
     },
     mappers::notes::BookNotesRecord,
+    services::note_sync::{
+        NoteSyncCancelResponse, NoteSyncJobResponse, NoteSyncService, NoteSyncStartResponse,
+        StartNoteSyncRequest,
+    },
     services::notes::{
-        BulkExportRequest, BulkExportResponse, ExportBookNotesMarkdownResponse,
+        BulkExportRequest, BulkExportResponse, ExportBookNotesMarkdownResponse, NoteSyncCoverage,
         NotebookOverviewResponse, NotesService,
     },
 };
@@ -51,6 +55,48 @@ pub async fn get_book_notes(
     NotesService::new(app)
         .get_book_notes(book_id)
         .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn get_note_sync_coverage(
+    app: AppHandle,
+    scope: String,
+    book_id: Option<String>,
+) -> Result<NoteSyncCoverage, AppCommandError> {
+    NotesService::new(app)
+        .get_note_sync_coverage(scope, book_id)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn start_note_sync(
+    app: AppHandle,
+    request: StartNoteSyncRequest,
+) -> Result<NoteSyncStartResponse, AppCommandError> {
+    NoteSyncService::new(app)
+        .start(request)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn get_note_sync_job(
+    app: AppHandle,
+    job_id: String,
+) -> Result<NoteSyncJobResponse, AppCommandError> {
+    NoteSyncService::new(app)
+        .get_job(&job_id)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn cancel_note_sync(
+    app: AppHandle,
+    job_id: String,
+) -> Result<NoteSyncCancelResponse, AppCommandError> {
+    NoteSyncService::new(app)
+        .cancel(&job_id)
         .map_err(Into::into)
 }
 

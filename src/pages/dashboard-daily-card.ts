@@ -1,3 +1,5 @@
+import type { DailyWorkbenchActions } from "./dashboard-workbench-actions";
+
 export type DailyReadingCardTone =
   | "stats"
   | "decision"
@@ -140,6 +142,29 @@ export function buildDailyReadingCard(input: DailyReadingCardInput): DailyReadin
     "本地样本",
     "查看书架"
   );
+}
+
+export function shouldShowDailyReadingCard(
+  card: DailyReadingCard,
+  workbench: DailyWorkbenchActions
+): boolean {
+  if (!card.body.trim() || card.tone === "empty" || card.tone === "book" || card.tone === "persona") {
+    return false;
+  }
+
+  const visibleActions = [workbench.primaryAction, ...workbench.secondaryActions]
+    .filter((action): action is NonNullable<typeof action> => Boolean(action));
+
+  if (card.tone === "stats" || card.tone === "decision") {
+    return !visibleActions.some((action) => action.source === card.tone);
+  }
+
+  const bookTitle = card.title.match(/《(.+)》/)?.[1];
+  return !bookTitle || !visibleActions.some((action) => {
+    const actionBookTitle = action.title.match(/《(.+)》/)?.[1]
+      ?? (action.source === "decision" ? action.title.replace(/^执行选书决策：/, "") : undefined);
+    return actionBookTitle === bookTitle;
+  });
 }
 
 function emptyCard(title: string, body: string, sourceLabel: string, actionLabel: string): DailyReadingCard {

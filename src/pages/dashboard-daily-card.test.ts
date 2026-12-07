@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { buildDailyReadingCard, type DailyReadingCardInput } from "./dashboard-daily-card";
+import { buildDailyReadingCard, shouldShowDailyReadingCard, type DailyReadingCardInput } from "./dashboard-daily-card";
+import { buildDailyWorkbenchActions } from "./dashboard-workbench-actions";
+
+function workbench(...titles: string[]) {
+  return buildDailyWorkbenchActions(titles.map((title) => ({ title, description: title, tone: "green" as const })));
+}
 
 const baseInput: DailyReadingCardInput = {
   hasCredential: true,
@@ -90,6 +95,32 @@ describe("dashboard daily reading card", () => {
       actionLabel: "查看统计",
       tone: "persona"
     });
+  });
+
+  test("shows report or decision context only when the visible workbench has no equivalent action", () => {
+    const statsCard = buildDailyReadingCard({ ...baseInput, reviewActions: ["保留固定阅读时段"] });
+    const decisionCard = buildDailyReadingCard({ ...baseInput, topDecisionTitle: "原则" });
+    const withStats = workbench("继续看《深度工作》", "复盘《代码整洁之道》", "执行统计建议");
+    const withDecision = workbench("继续看《深度工作》", "复盘《代码整洁之道》", "执行选书决策：原则", "执行统计建议");
+
+    expect(shouldShowDailyReadingCard(statsCard, withStats)).toBe(false);
+    expect(shouldShowDailyReadingCard(statsCard, withDecision)).toBe(true);
+    expect(shouldShowDailyReadingCard(decisionCard, withDecision)).toBe(false);
+    expect(shouldShowDailyReadingCard(decisionCard, withStats)).toBe(true);
+  });
+
+  test("hides repeated books and placeholder cards while preserving distinct local context", () => {
+    const actions = workbench("继续看《深度工作》", "复盘《代码整洁之道》", "执行选书决策：原则");
+    const cardFor = (input: Partial<DailyReadingCardInput>) => buildDailyReadingCard({ ...baseInput, ...input });
+
+    expect(shouldShowDailyReadingCard(cardFor({ reviewItemTitle: "代码整洁之道" }), actions)).toBe(false);
+    expect(shouldShowDailyReadingCard(cardFor({ candidateTitle: "原则" }), actions)).toBe(false);
+    expect(shouldShowDailyReadingCard(cardFor({ reviewItemTitle: "另一本文集" }), actions)).toBe(true);
+    expect(shouldShowDailyReadingCard(cardFor({ recentBookTitle: "深度工作" }), actions)).toBe(false);
+    expect(shouldShowDailyReadingCard(cardFor({ personaSnapshot: "本月保持稳定深读" }), actions)).toBe(false);
+    expect(shouldShowDailyReadingCard(cardFor({ hasShelfData: false }), actions)).toBe(false);
+    expect(shouldShowDailyReadingCard(cardFor({ hasCredential: false }), actions)).toBe(false);
+    expect(shouldShowDailyReadingCard(cardFor({ hasNotesData: false }), actions)).toBe(false);
   });
 
   test("uses concrete empty cards without inventing conclusions", () => {

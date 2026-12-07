@@ -130,6 +130,12 @@ import type {
   ReadingAssistantCategoryBookItem,
   ReadingAssistantNoteSearchOutput,
   ReadingAssistantNoteSearchRequest,
+  ReadingAssistantNoteSyncCoverage,
+  NoteSyncCancelResponse,
+  NoteSyncJob,
+  NoteSyncJobResponse,
+  NoteSyncStartResponse,
+  StartNoteSyncRequest,
   ReadingAssistantMessage,
   ReadingAssistantUsedContext,
   RetrievalDiagnostic,
@@ -900,13 +906,89 @@ type ReadingAssistantNoteSearchActionRecord = {
   queryText?: unknown;
   mode?: unknown;
   coverage?: unknown;
+  availableItemCount?: unknown;
   matchedItemCount?: unknown;
+  matchedCountMeaning?: unknown;
   includedItemCount?: unknown;
   truncated?: unknown;
   hasMore?: unknown;
   nextCursor?: unknown;
   noteTypes?: unknown;
   items?: unknown;
+  syncCoverage?: unknown;
+  coverageRevision?: unknown;
+  searchCorpusRevision?: unknown;
+  lastSyncAt?: unknown;
+};
+
+type ReadingAssistantNoteSyncCoverageRecord = {
+  scope?: unknown;
+  knownBookCount?: unknown;
+  syncedBookCount?: unknown;
+  partialBookCount?: unknown;
+  localNoteCount?: unknown;
+  retrievableNoteCount?: unknown;
+  sourceCoverage?: unknown;
+  lastSuccessfulSyncAt?: unknown;
+  coverageRevision?: unknown;
+  remoteCompleteness?: unknown;
+  indexState?: {
+    lexical?: unknown;
+    embedding?: unknown;
+    embeddingFreshness?: unknown;
+  };
+  syncState?: SyncState;
+};
+
+type NoteSyncBookProgressRecord = {
+  bookId?: unknown;
+  title?: unknown;
+  status?: unknown;
+  pageIndex?: unknown;
+  receivedNotes?: unknown;
+  committedNotes?: unknown;
+  errorCode?: unknown;
+  errorMessage?: unknown;
+  updatedAt?: unknown;
+};
+
+type NoteSyncJobRecord = {
+  id?: unknown;
+  accountScope?: unknown;
+  scope?: unknown;
+  requestedBookId?: unknown;
+  reason?: unknown;
+  status?: unknown;
+  confirmedByUser?: unknown;
+  willSearchAfterCompletion?: unknown;
+  totalBooks?: unknown;
+  completedBooks?: unknown;
+  receivedNotes?: unknown;
+  committedNotes?: unknown;
+  failedBooks?: unknown;
+  coverageRevision?: unknown;
+  errorCode?: unknown;
+  errorMessage?: unknown;
+  cancelRequestedAt?: unknown;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  finishedAt?: unknown;
+};
+
+type NoteSyncStartResponseRecord = {
+  created?: unknown;
+  job?: unknown;
+};
+
+type NoteSyncJobResponseRecord = {
+  job?: unknown;
+  books?: unknown;
+};
+
+type NoteSyncCancelResponseRecord = {
+  accepted?: unknown;
+  jobId?: unknown;
+  status?: unknown;
 };
 
 type ReadingAssistantUsedContextRecord = {
@@ -1288,6 +1370,62 @@ export async function searchReadingAssistantNotes(
   const mapped = mapReadingAssistantNoteSearchPayload(response);
   if (!mapped) {
     throw new Error("本地笔记检索返回了无效结果。");
+  }
+  return mapped;
+}
+
+export async function getReadingAssistantNoteSyncCoverage(
+  scope: "book" | "knownBooks" | "library",
+  bookId?: string
+): Promise<ReadingAssistantNoteSyncCoverage> {
+  if (!hasTauriRuntime()) {
+    throw new Error("笔记覆盖摘要需要在桌面应用中使用。");
+  }
+  const response = await invoke<unknown>("get_note_sync_coverage", {
+    scope,
+    ...(bookId ? { bookId } : {})
+  });
+  const mapped = mapReadingAssistantNoteSyncCoverage(response);
+  if (!mapped) {
+    throw new Error("本地笔记覆盖摘要返回了无效结果。");
+  }
+  return mapped;
+}
+
+export async function startNoteSync(
+  request: StartNoteSyncRequest
+): Promise<NoteSyncStartResponse> {
+  if (!hasTauriRuntime()) {
+    throw new Error("笔记同步需要在桌面应用中使用。");
+  }
+  const response = await invoke<unknown>("start_note_sync", { request });
+  const mapped = mapNoteSyncStartResponse(response);
+  if (!mapped) {
+    throw new Error("笔记同步任务创建返回了无效结果。");
+  }
+  return mapped;
+}
+
+export async function getNoteSyncJob(jobId: string): Promise<NoteSyncJobResponse> {
+  if (!hasTauriRuntime()) {
+    throw new Error("笔记同步需要在桌面应用中使用。");
+  }
+  const response = await invoke<unknown>("get_note_sync_job", { jobId });
+  const mapped = mapNoteSyncJobResponse(response);
+  if (!mapped) {
+    throw new Error("笔记同步任务返回了无效结果。");
+  }
+  return mapped;
+}
+
+export async function cancelNoteSync(jobId: string): Promise<NoteSyncCancelResponse> {
+  if (!hasTauriRuntime()) {
+    throw new Error("笔记同步需要在桌面应用中使用。");
+  }
+  const response = await invoke<unknown>("cancel_note_sync", { jobId });
+  const mapped = mapNoteSyncCancelResponse(response);
+  if (!mapped) {
+    throw new Error("取消笔记同步返回了无效结果。");
   }
   return mapped;
 }
@@ -3931,6 +4069,15 @@ function mapRetrievalDiagnostic(value: unknown): RetrievalDiagnostic | undefined
   const availableItemCount = nonNegativeNumberValue(candidate.availableItemCount);
   const matchedItemCount = nonNegativeNumberValue(candidate.matchedItemCount);
   const includedItemCount = nonNegativeNumberValue(candidate.includedItemCount);
+  const matchedCountMeaning =
+    candidate.matchedCountMeaning === "exactLexicalMatches" ||
+    candidate.matchedCountMeaning === "lexicalCandidates" ||
+    candidate.matchedCountMeaning === "hybridCandidates" ||
+    candidate.matchedCountMeaning === "semanticCandidates" ||
+    candidate.matchedCountMeaning === "recentCandidates" ||
+    candidate.matchedCountMeaning === "unknown"
+      ? candidate.matchedCountMeaning
+      : undefined;
 
   return {
     scope,
@@ -3938,6 +4085,7 @@ function mapRetrievalDiagnostic(value: unknown): RetrievalDiagnostic | undefined
     ...(availableItemCount !== undefined ? { availableItemCount } : {}),
     ...(matchedItemCount !== undefined ? { matchedItemCount } : {}),
     ...(includedItemCount !== undefined ? { includedItemCount } : {}),
+    ...(matchedCountMeaning ? { matchedCountMeaning } : {}),
     ...(coverage ? { coverage } : {}),
     ...(indexStatus ? { indexStatus } : {}),
     ...(reason ? { reason } : {})
@@ -4368,7 +4516,17 @@ function mapReadingAssistantNoteSearchPayload(
     nonNegativeNumberValue(payload.searchedBookCount) ?? (scope === "book" ? 1 : 0);
   const diagnostic = mapRetrievalDiagnostic(payload.diagnostic) ?? stringValue(payload.diagnostic);
   const queryText = stringValue(payload.queryText);
+  const availableItemCount = nonNegativeNumberValue(payload.availableItemCount);
   const matchedItemCount = nonNegativeNumberValue(payload.matchedItemCount);
+  const matchedCountMeaning =
+    payload.matchedCountMeaning === "exactLexicalMatches" ||
+    payload.matchedCountMeaning === "lexicalCandidates" ||
+    payload.matchedCountMeaning === "hybridCandidates" ||
+    payload.matchedCountMeaning === "semanticCandidates" ||
+    payload.matchedCountMeaning === "recentCandidates" ||
+    payload.matchedCountMeaning === "unknown"
+      ? payload.matchedCountMeaning
+      : undefined;
   const includedItemCount = nonNegativeNumberValue(payload.includedItemCount);
   const mode = payload.mode;
   const coverage = payload.coverage;
@@ -4400,7 +4558,9 @@ function mapReadingAssistantNoteSearchPayload(
     queryText,
     mode,
     coverage,
+    ...(availableItemCount !== undefined ? { availableItemCount } : {}),
     matchedItemCount,
+    ...(matchedCountMeaning ? { matchedCountMeaning } : {}),
     includedItemCount: items.length,
     truncated: booleanValue(payload.truncated) || items.length < matchedItemCount,
     hasMore,
@@ -4412,8 +4572,218 @@ function mapReadingAssistantNoteSearchPayload(
         )
       : [],
     items,
-    ...(diagnostic ? { diagnostic } : {})
+    ...(diagnostic ? { diagnostic } : {}),
+    ...(payload.syncCoverage === "complete" || payload.syncCoverage === "partial"
+      ? { syncCoverage: payload.syncCoverage }
+      : {}),
+    ...(stringValue(payload.coverageRevision)
+      ? { coverageRevision: stringValue(payload.coverageRevision) }
+      : {}),
+    ...(stringValue(payload.searchCorpusRevision)
+      ? { searchCorpusRevision: stringValue(payload.searchCorpusRevision) }
+      : {}),
+    ...(stringValue(payload.lastSyncAt)
+      ? { lastSyncAt: stringValue(payload.lastSyncAt) }
+      : {})
   };
+}
+
+function mapReadingAssistantNoteSyncCoverage(
+  record: unknown
+): ReadingAssistantNoteSyncCoverage | undefined {
+  if (!isObject(record)) {
+    return undefined;
+  }
+  const payload = record as ReadingAssistantNoteSyncCoverageRecord;
+  const rawScope = stringValue(payload.scope);
+  const scope =
+    rawScope === "knownBooks" || rawScope === "library"
+      ? rawScope
+      : rawScope === "book" || rawScope?.startsWith("book:")
+        ? "book"
+        : undefined;
+  const coverageRevision = stringValue(payload.coverageRevision);
+  if (!scope || !coverageRevision) {
+    return undefined;
+  }
+  const indexState = isObject(payload.indexState) ? payload.indexState : {};
+  const lexical =
+    indexState.lexical === "ready" || indexState.lexical === "likeFallback" || indexState.lexical === "missing"
+      ? indexState.lexical
+      : "missing";
+  const embedding =
+    indexState.embedding === "ready" ||
+    indexState.embedding === "building" ||
+    indexState.embedding === "failed" ||
+    indexState.embedding === "notConfigured"
+      ? indexState.embedding
+      : "notConfigured";
+  const embeddingFreshness =
+    indexState.embeddingFreshness === "fresh" ||
+    indexState.embeddingFreshness === "stale" ||
+    indexState.embeddingFreshness === "unknown"
+      ? indexState.embeddingFreshness
+      : "unknown";
+  const sourceCoverage =
+    payload.sourceCoverage === "unknown" ||
+    payload.sourceCoverage === "localOnly" ||
+    payload.sourceCoverage === "partial" ||
+    payload.sourceCoverage === "complete" ||
+    payload.sourceCoverage === "localSyncedOnly"
+      ? payload.sourceCoverage
+      : "unknown";
+  const remoteCompleteness =
+    payload.remoteCompleteness === "complete" ||
+    payload.remoteCompleteness === "partial" ||
+    payload.remoteCompleteness === "unknown"
+      ? payload.remoteCompleteness
+      : "unknown";
+  return {
+    scope,
+    knownBookCount: nonNegativeNumberValue(payload.knownBookCount) ?? 0,
+    syncedBookCount: nonNegativeNumberValue(payload.syncedBookCount) ?? 0,
+    partialBookCount: nonNegativeNumberValue(payload.partialBookCount) ?? 0,
+    localNoteCount: nonNegativeNumberValue(payload.localNoteCount) ?? 0,
+    retrievableNoteCount: nonNegativeNumberValue(payload.retrievableNoteCount) ?? 0,
+    sourceCoverage,
+    lastSuccessfulSyncAt: stringValue(payload.lastSuccessfulSyncAt),
+    coverageRevision,
+    remoteCompleteness,
+    indexState: { lexical, embedding, embeddingFreshness },
+    syncState: normalizeSyncState(payload.syncState)
+  };
+}
+
+function mapNoteSyncStartResponse(record: unknown): NoteSyncStartResponse | undefined {
+  if (!isObject(record)) {
+    return undefined;
+  }
+  const payload = record as NoteSyncStartResponseRecord;
+  const job = mapNoteSyncJob(payload.job);
+  if (!job) {
+    return undefined;
+  }
+  return { created: booleanValue(payload.created), job };
+}
+
+function mapNoteSyncJobResponse(record: unknown): NoteSyncJobResponse | undefined {
+  if (!isObject(record)) {
+    return undefined;
+  }
+  const payload = record as NoteSyncJobResponseRecord;
+  const job = mapNoteSyncJob(payload.job);
+  if (!job) {
+    return undefined;
+  }
+  const books = Array.isArray(payload.books)
+    ? payload.books.map(mapNoteSyncBookProgress).filter(isDefined)
+    : [];
+  return { job, books };
+}
+
+function mapNoteSyncCancelResponse(record: unknown): NoteSyncCancelResponse | undefined {
+  if (!isObject(record)) {
+    return undefined;
+  }
+  const payload = record as NoteSyncCancelResponseRecord;
+  const jobId = stringValue(payload.jobId);
+  const status = payload.status;
+  if (
+    !jobId ||
+    (status !== "queued" &&
+      status !== "running" &&
+      status !== "indexing" &&
+      status !== "completed" &&
+      status !== "partial" &&
+      status !== "failed" &&
+      status !== "cancel_requested" &&
+      status !== "cancelled")
+  ) {
+    return undefined;
+  }
+  return { accepted: booleanValue(payload.accepted), jobId, status };
+}
+
+function mapNoteSyncJob(record: unknown): NoteSyncJob | undefined {
+  if (!isObject(record)) {
+    return undefined;
+  }
+  const payload = record as NoteSyncJobRecord;
+  const id = stringValue(payload.id);
+  const scope = payload.scope;
+  const reason = stringValue(payload.reason);
+  const status = payload.status;
+  const createdAt = stringValue(payload.createdAt);
+  const updatedAt = stringValue(payload.updatedAt);
+  if (
+    !id ||
+    (scope !== "book" && scope !== "knownBooks" && scope !== "library") ||
+    !reason ||
+    !isNoteSyncJobStatus(status) ||
+    !createdAt ||
+    !updatedAt
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    accountScope: stringValue(payload.accountScope),
+    scope,
+    requestedBookId: stringValue(payload.requestedBookId),
+    reason,
+    status,
+    confirmedByUser: booleanValue(payload.confirmedByUser),
+    willSearchAfterCompletion: booleanValue(payload.willSearchAfterCompletion),
+    totalBooks: nonNegativeNumberValue(payload.totalBooks) ?? 0,
+    completedBooks: nonNegativeNumberValue(payload.completedBooks) ?? 0,
+    receivedNotes: nonNegativeNumberValue(payload.receivedNotes) ?? 0,
+    committedNotes: nonNegativeNumberValue(payload.committedNotes) ?? 0,
+    failedBooks: nonNegativeNumberValue(payload.failedBooks) ?? 0,
+    coverageRevision: stringValue(payload.coverageRevision),
+    errorCode: stringValue(payload.errorCode),
+    errorMessage: stringValue(payload.errorMessage),
+    cancelRequestedAt: stringValue(payload.cancelRequestedAt),
+    createdAt,
+    updatedAt,
+    finishedAt: stringValue(payload.finishedAt)
+  };
+}
+
+function mapNoteSyncBookProgress(record: unknown): NoteSyncJobResponse["books"][number] | undefined {
+  if (!isObject(record)) {
+    return undefined;
+  }
+  const payload = record as NoteSyncBookProgressRecord;
+  const bookId = stringValue(payload.bookId);
+  const status = stringValue(payload.status);
+  const updatedAt = stringValue(payload.updatedAt);
+  if (!bookId || !status || !updatedAt) {
+    return undefined;
+  }
+  return {
+    bookId,
+    title: stringValue(payload.title),
+    status,
+    pageIndex: nonNegativeNumberValue(payload.pageIndex) ?? 0,
+    receivedNotes: nonNegativeNumberValue(payload.receivedNotes) ?? 0,
+    committedNotes: nonNegativeNumberValue(payload.committedNotes) ?? 0,
+    errorCode: stringValue(payload.errorCode),
+    errorMessage: stringValue(payload.errorMessage),
+    updatedAt
+  };
+}
+
+function isNoteSyncJobStatus(value: unknown): value is NoteSyncJob["status"] {
+  return (
+    value === "queued" ||
+    value === "running" ||
+    value === "indexing" ||
+    value === "completed" ||
+    value === "partial" ||
+    value === "failed" ||
+    value === "cancel_requested" ||
+    value === "cancelled"
+  );
 }
 
 function mapReadingAssistantNoteSearchItem(

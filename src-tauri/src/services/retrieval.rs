@@ -85,11 +85,38 @@ pub struct RetrievalDiagnostic {
     pub available_item_count: usize,
     pub matched_item_count: usize,
     pub included_item_count: usize,
+    #[serde(default = "default_matched_count_meaning")]
+    pub matched_count_meaning: String,
     pub coverage: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+}
+
+fn default_matched_count_meaning() -> String {
+    "unknown".to_string()
+}
+
+pub fn matched_count_meaning(mode: NoteRetrievalMode, exhaustive_match: bool) -> &'static str {
+    if exhaustive_match
+        && matches!(
+            mode,
+            NoteRetrievalMode::Lexical
+                | NoteRetrievalMode::LikeFallback
+                | NoteRetrievalMode::HybridFallback
+        )
+    {
+        return "exactLexicalMatches";
+    }
+
+    match mode {
+        NoteRetrievalMode::Hybrid => "hybridCandidates",
+        NoteRetrievalMode::Lexical
+        | NoteRetrievalMode::LikeFallback
+        | NoteRetrievalMode::HybridFallback => "lexicalCandidates",
+        NoteRetrievalMode::Recent => "recentCandidates",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,9 +240,7 @@ pub fn build_retrieval_tokens(value: &str) -> Vec<String> {
     let mut word = String::new();
 
     let flush_cjk = |run: &mut Vec<char>, output: &mut Vec<String>| {
-        if run.len() == 1 {
-            output.push(run[0].to_string());
-        } else {
+        if run.len() >= 2 {
             for pair in run.windows(2) {
                 output.push(pair.iter().collect::<String>());
             }
@@ -333,6 +358,7 @@ fn trim_query_scaffolding(value: &str) -> String {
         "请帮我",
         "帮我",
         "请",
+        "找",
         "找出",
         "查找",
         "搜索",
@@ -358,6 +384,10 @@ fn trim_query_scaffolding(value: &str) -> String {
         result = result.replace(phrase, " ");
     }
     normalize_retrieval_text(&result)
+        .split_whitespace()
+        .filter(|token| !(token.chars().count() == 1 && token.chars().next().is_some_and(is_cjk)))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn rebuild_book_retrieval_documents(
@@ -1018,6 +1048,11 @@ fn search_notes_with_scope(
             available_item_count,
             matched_item_count,
             included_item_count: hits.len(),
+            matched_count_meaning: matched_count_meaning(
+                effective_mode,
+                plan.require_exhaustive_lexical_match,
+            )
+            .to_string(),
             coverage: coverage.to_string(),
             index_status: None,
             reason: None,
@@ -1416,8 +1451,21 @@ mod tests {
             build_retrieval_tokens("宽恕与 Hope 2026"),
             vec!["宽恕", "恕与", "hope", "2026"]
         );
-        assert_eq!(build_retrieval_tokens("宽"), vec!["宽"]);
+        assert!(build_retrieval_tokens("宽").is_empty());
         assert_eq!(normalize_retrieval_text("  深度\n工作  "), "深度 工作");
+    }
+
+    #[test]
+    fn planner_removes_search_action_words_without_removing_topic_words() {
+        let plan = plan_note_retrieval("帮我找关于理财的笔记");
+        assert_eq!(plan.query_text, "理财");
+    }
+
+    #[test]
+    fn planner_does_not_leave_single_character_search_scaffolding() {
+        let plan = plan_note_retrieval("找我相关的笔记");
+        assert!(plan.query_text.is_empty());
+        assert!(build_retrieval_tokens(&plan.query_text).is_empty());
     }
 
     #[test]
@@ -1441,12 +1489,28 @@ mod tests {
         assert_eq!(result.hits.len(), 2);
         assert_eq!(result.diagnostic.scope, "book");
         assert_eq!(result.diagnostic.strategy, "lexical");
+        assert_eq!(result.diagnostic.matched_count_meaning, "lexicalCandidates");
         assert_eq!(result.diagnostic.available_item_count, 4);
         assert_eq!(result.diagnostic.matched_item_count, 2);
         assert_eq!(result.diagnostic.included_item_count, 2);
         assert_eq!(result.diagnostic.coverage, "sampled");
         assert!(result.hits.iter().any(|hit| hit.source_type == "highlight"));
         assert!(result.hits.iter().any(|hit| hit.source_type == "thought"));
+    }
+
+    #[test]
+    fn exact_lexical_search_reports_exact_match_count_semantics() {
+        let connection = fixture();
+        let plan = plan_note_retrieval("找出包含“宽恕”的所有笔记");
+        let result = search_book_notes(&connection, "b1", &plan, None, None)
+            .expect("exact search should succeed");
+
+        assert_eq!(result.mode, NoteRetrievalMode::Lexical);
+        assert_eq!(
+            result.diagnostic.matched_count_meaning,
+            "exactLexicalMatches"
+        );
+        assert_eq!(result.diagnostic.strategy, "lexical");
     }
 
     #[test]
@@ -1479,6 +1543,7 @@ mod tests {
         assert_eq!(result.hits.len(), 1);
         assert_eq!(result.hits[0].document_id, "note:highlight:h1");
         assert_eq!(result.diagnostic.strategy, "hybrid");
+        assert_eq!(result.diagnostic.matched_count_meaning, "hybridCandidates");
         assert_eq!(result.diagnostic.included_item_count, 1);
         assert!(result.has_more);
         let cursor = result
